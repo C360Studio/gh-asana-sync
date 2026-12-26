@@ -1,6 +1,6 @@
 # Tasks
 
-- [ ] 0. Owner approves the proposal and design. Hold: OPEN-Q proposal awaits owner approval
+- [x] 0. Owner approves the proposal and design.
 - [ ] 1. `internal/asana`: request core with bearer token, timeouts, retry rules and error messages. Premise: no HTTP code at `5b1ac1f`; design decisions 1 and 2. Check: `httptest` cases for 429 with and without `Retry-After`, 5xx on a read, 5xx on each create (one request only), an over-long wait and cancellation during a wait; waits are observed, not slept.
 - [ ] 2. `internal/asana`: snapshot. Premise: decision 3; field kinds at `internal/config/config.go:48-79`. Check: three pages joined in order for each list, a failed later page returns an error and no snapshot, a task in two projects gets this project's section.
 - [ ] 3. `internal/asana`: writes. Premise: decision 4. Check: exact method, path and JSON body for each call, including milestone subtype, a partial update and a cleared due date.

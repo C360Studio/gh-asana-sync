@@ -1,6 +1,6 @@
 # Add the Asana client and the inspect command
 
-Approved-by:
+Approved-by: Coby Leuschke (2026-12-26) sha256:cb7b03e9589c
 
 ## Decisions you are making by approving
 
