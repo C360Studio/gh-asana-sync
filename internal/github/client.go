@@ -36,11 +36,27 @@ type Client struct {
 // State reads the whole repository, given as owner/name. It returns no state on
 // any failure, since a part of one would look like deleted issues.
 func (c *Client) State(ctx context.Context, repo string) (*RepoState, error) {
-	id, name, err := c.Repo(ctx, repo)
+	if !repoName.MatchString(repo) {
+		return nil, fmt.Errorf("repository %q: must be owner/name", repo)
+	}
+	r, err := c.repo(ctx, "/repos/"+repo)
 	if err != nil {
 		return nil, err
 	}
-	base := "/repos/" + name
+	return c.state(ctx, r.ID, r.FullName)
+}
+
+// StateByID is State for a repository known by its ID.
+func (c *Client) StateByID(ctx context.Context, id int64) (*RepoState, error) {
+	name, err := c.RepoName(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return c.state(ctx, id, name)
+}
+
+func (c *Client) state(ctx context.Context, id int64, name string) (*RepoState, error) {
+	base := idPath(id)
 
 	// Oldest first, so that edits do not move issues between pages. Issues come
 	// before milestones, so that a milestone added meanwhile is still found.
@@ -74,34 +90,40 @@ func (c *Client) State(ctx context.Context, repo string) (*RepoState, error) {
 	return state, nil
 }
 
-// Repo reads the ID and full name of the repository that a name stands for now.
-// After a rename or a transfer, another repository can take the old name.
-func (c *Client) Repo(ctx context.Context, repo string) (id int64, name string, err error) {
-	if !repoName.MatchString(repo) {
-		return 0, "", fmt.Errorf("repository %q: must be owner/name", repo)
+// RepoName reads the full name that a repository has now.
+func (c *Client) RepoName(ctx context.Context, id int64) (string, error) {
+	r, err := c.repo(ctx, idPath(id))
+	if err == nil && r.ID != id {
+		err = fmt.Errorf("repository %d: GitHub's reply is about repository %d", id, r.ID)
 	}
-	var r apiRepo
-	if _, err := c.get(ctx, c.url("/repos/"+repo), &r); err != nil {
-		return 0, "", err
-	}
-	if err := r.check(); err != nil {
-		return 0, "", fmt.Errorf("GET %s: %w", c.url("/repos/"+repo), err)
-	}
-	return r.ID, r.FullName, nil
+	return r.FullName, err
 }
+
+func (c *Client) repo(ctx context.Context, path string) (r apiRepo, err error) {
+	if _, err = c.get(ctx, c.url(path), &r); err != nil {
+		return r, err
+	}
+	if err = r.check(); err != nil {
+		err = fmt.Errorf("GET %s: %w", c.url(path), err)
+	}
+	return r, err
+}
+
+// idPath is the address of a repository that GitHub's own redirects and next-page
+// links use. Everything but the first look at a typed name is read from it: after
+// a rename or a transfer another repository can take the name, even between two
+// requests, and its data would end up in this one's tasks.
+func idPath(id int64) string { return fmt.Sprintf("/repositories/%d", id) }
 
 // Milestone reads one milestone with its current counts. The error matches
 // ErrNotFound when the milestone was deleted.
-func (c *Client) Milestone(ctx context.Context, repo string, number int) (*Milestone, error) {
-	if !repoName.MatchString(repo) {
-		return nil, fmt.Errorf("repository %q: must be owner/name", repo)
-	}
+func (c *Client) Milestone(ctx context.Context, repoID int64, number int) (*Milestone, error) {
 	var m apiMilestone
-	if _, err := c.get(ctx, c.url(fmt.Sprintf("/repos/%s/milestones/%d", repo, number)), &m); err != nil {
+	if _, err := c.get(ctx, c.url(fmt.Sprintf("%s/milestones/%d", idPath(repoID), number)), &m); err != nil {
 		return nil, err
 	}
 	if m.Number != number {
-		return nil, fmt.Errorf("milestone %d of %s: GitHub's reply is about milestone %d", number, repo, m.Number)
+		return nil, fmt.Errorf("milestone %d of repository %d: GitHub's reply is about milestone %d", number, repoID, m.Number)
 	}
 	out := m.normalize()
 	return &out, nil

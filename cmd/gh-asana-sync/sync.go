@@ -129,8 +129,8 @@ func syncProject(command string, args []string, asanaURL string, getenv func(str
 }
 
 // eventState returns the state an event is about, and whether that is the whole
-// repository. An event can wait while its repository is renamed and another takes
-// the name, so nothing is read by name without comparing the ID.
+// repository. It reads by ID only: by now the name in the event can belong to
+// another repository.
 func eventState(ctx context.Context, gh *github.Client, e github.EventEnvelope) (state *github.RepoState, complete bool, err error) {
 	state = &github.RepoState{RepoID: e.RepoID, Repo: e.Repo}
 	if e.Issue != nil {
@@ -144,15 +144,10 @@ func eventState(ctx context.Context, gh *github.Client, e github.EventEnvelope) 
 		m.Closed = true
 		state.Milestones = []github.Milestone{m}
 	default:
-		id, name, err := gh.Repo(ctx, e.Repo)
-		if err != nil {
+		if state.Repo, err = gh.RepoName(ctx, e.RepoID); err != nil {
 			return nil, false, err
 		}
-		if id != e.RepoID {
-			return nil, false, otherRepo(e, id)
-		}
-		state.Repo = name
-		m, err := gh.Milestone(ctx, name, e.Milestone.Number)
+		m, err := gh.Milestone(ctx, e.RepoID, e.Milestone.Number)
 		if errors.Is(err, github.ErrNotFound) {
 			// Deleted, or hidden from the token. Reading everything tells which:
 			// it fails without access.
@@ -164,18 +159,9 @@ func eventState(ctx context.Context, gh *github.Client, e github.EventEnvelope) 
 		}
 	}
 	if full {
-		if state, err = gh.State(ctx, e.Repo); err != nil {
-			return nil, false, err
-		}
-		if state.RepoID != e.RepoID {
-			return nil, false, otherRepo(e, state.RepoID)
-		}
+		state, err = gh.StateByID(ctx, e.RepoID)
 	}
-	return state, full, nil
-}
-
-func otherRepo(e github.EventEnvelope, id int64) error {
-	return fmt.Errorf("the event is about repository %d, but %s is now repository %d; nothing was synced", e.RepoID, e.Repo, id)
+	return state, full, err
 }
 
 // print writes the report and returns the exit code.

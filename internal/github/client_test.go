@@ -62,15 +62,15 @@ func fakeGitHub(t *testing.T, replies map[string]string) *Client {
 func snapshotReplies() map[string]string {
 	return map[string]string{
 		"/repos/octocat/hello-world": `{"id":42,"full_name":"octocat/Hello-World"}`,
-		"/repos/octocat/Hello-World/issues": `[
+		"/repositories/42/issues": `[
 			{"number":1,"title":"One","html_url":"u1","state":"closed","labels":[{"name":"Bug"},{"name":"p1"}],"milestone":{"number":7}},
 			{"number":2,"title":"PR","state":"open","pull_request":{"url":"x"}}]`,
-		"/repos/octocat/Hello-World/issues?page=2":     `[{"number":3,"title":"PR","state":"closed","pull_request":{"url":"x"}}]`,
-		"/repos/octocat/Hello-World/issues?page=3":     `[{"number":4,"title":"Four","html_url":"u4","state":"open","labels":[],"milestone":null}]`,
-		"/repos/octocat/Hello-World/milestones":        `[{"number":7,"title":"v1","html_url":"m7","state":"open","due_on":"2026-01-31T08:00:00Z","open_issues":2,"closed_issues":3}]`,
-		"/repos/octocat/Hello-World/milestones?page=2": `[{"number":8,"title":"v2","html_url":"m8","state":"closed","due_on":null}]`,
-		"/repos/octocat/Hello-World/releases":          `[{"tag_name":"v3","draft":true},{"tag_name":"v2-rc1","name":"RC","html_url":"r2","prerelease":true}]`,
-		"/repos/octocat/Hello-World/releases?page=2":   `[{"tag_name":"v1","name":"First","html_url":"r1"}]`,
+		"/repositories/42/issues?page=2":     `[{"number":3,"title":"PR","state":"closed","pull_request":{"url":"x"}}]`,
+		"/repositories/42/issues?page=3":     `[{"number":4,"title":"Four","html_url":"u4","state":"open","labels":[],"milestone":null}]`,
+		"/repositories/42/milestones":        `[{"number":7,"title":"v1","html_url":"m7","state":"open","due_on":"2026-01-31T08:00:00Z","open_issues":2,"closed_issues":3}]`,
+		"/repositories/42/milestones?page=2": `[{"number":8,"title":"v2","html_url":"m8","state":"closed","due_on":null}]`,
+		"/repositories/42/releases":          `[{"tag_name":"v3","draft":true},{"tag_name":"v2-rc1","name":"RC","html_url":"r2","prerelease":true}]`,
+		"/repositories/42/releases?page=2":   `[{"tag_name":"v1","name":"First","html_url":"r1"}]`,
 	}
 }
 
@@ -119,7 +119,7 @@ func TestStateIsAllOrNothing(t *testing.T) {
 			})
 		}
 	}
-	const base = "/repos/octocat/Hello-World"
+	const base = "/repositories/42"
 	for path, reply := range map[string]string{
 		"/repos/octocat/hello-world": `{"id":42,"full_name":"octocat/Hello-World"}junk`,
 		base + "/issues":             `[{"number":1},{"title":"no number","pull_request":{}}]`,
@@ -149,10 +149,10 @@ func TestStateIsAllOrNothing(t *testing.T) {
 // spec: github / Complete repository snapshot
 func TestStateEmptyRepository(t *testing.T) {
 	got, err := fakeGitHub(t, map[string]string{
-		"/repos/o/r":            `{"id":42,"full_name":"o/r"}`,
-		"/repos/o/r/issues":     `[]`,
-		"/repos/o/r/milestones": ` [ ] `,
-		"/repos/o/r/releases":   `[{"tag_name":"","draft":true}]`, // a draft may lack a tag
+		"/repos/o/r":                  `{"id":42,"full_name":"o/r"}`,
+		"/repositories/42/issues":     `[]`,
+		"/repositories/42/milestones": ` [ ] `,
+		"/repositories/42/releases":   `[{"tag_name":"","draft":true}]`, // a draft may lack a tag
 	}).State(context.Background(), "o/r")
 	if want := (&RepoState{RepoID: 42, Repo: "o/r"}); err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, %v; want %+v", got, err, want)
@@ -178,7 +178,7 @@ func TestNextPageLink(t *testing.T) {
 	} {
 		t.Run(desc, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				pages, ok := rows[strings.TrimPrefix(r.URL.Path, "/repos/o/r/")]
+				pages, ok := rows[strings.TrimPrefix(r.URL.Path, "/repositories/42/")]
 				switch {
 				case !ok:
 					fmt.Fprint(w, `{"id":42,"full_name":"o/r"}`)
@@ -212,24 +212,24 @@ func TestNextPageLink(t *testing.T) {
 // spec: github / Current milestone counts
 func TestMilestone(t *testing.T) {
 	c := fakeGitHub(t, map[string]string{
-		"/repos/o/r/milestones/7": `{"number":7,"title":"v1","html_url":"m7","state":"open","open_issues":0,"closed_issues":1}`,
-		"/repos/o/r/milestones/8": "404",
-		"/repos/o/r/milestones/9": "500",
+		"/repositories/42/milestones/7": `{"number":7,"title":"v1","html_url":"m7","state":"open","open_issues":0,"closed_issues":1}`,
+		"/repositories/42/milestones/8": "404",
+		"/repositories/42/milestones/9": "500",
 	})
-	got, err := c.Milestone(context.Background(), "o/r", 7)
+	got, err := c.Milestone(context.Background(), 42, 7)
 	want := &Milestone{Number: 7, Title: "v1", URL: "m7", ClosedIssues: 1}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, %v; want %+v", got, err, want)
 	}
-	if got, err := c.Milestone(context.Background(), "o/r", 8); !errors.Is(err, ErrNotFound) || got != nil {
+	if got, err := c.Milestone(context.Background(), 42, 8); !errors.Is(err, ErrNotFound) || got != nil {
 		t.Errorf("deleted milestone: got %+v, %v; want ErrNotFound", got, err)
 	}
-	if got, err := c.Milestone(context.Background(), "o/r", 9); err == nil || errors.Is(err, ErrNotFound) || got != nil {
+	if got, err := c.Milestone(context.Background(), 42, 9); err == nil || errors.Is(err, ErrNotFound) || got != nil {
 		t.Errorf("server error: got %+v, %v; want an error other than ErrNotFound", got, err)
 	}
 	for _, reply := range []string{`null`, `{}`, ``, `{"number":7}junk`, `{"number":8}`} {
-		c := fakeGitHub(t, map[string]string{"/repos/o/r/milestones/7": reply})
-		if got, err := c.Milestone(context.Background(), "o/r", 7); err == nil || errors.Is(err, ErrNotFound) || got != nil {
+		c := fakeGitHub(t, map[string]string{"/repositories/42/milestones/7": reply})
+		if got, err := c.Milestone(context.Background(), 42, 7); err == nil || errors.Is(err, ErrNotFound) || got != nil {
 			t.Errorf("reply %q: got %+v, %v; want an error other than ErrNotFound", reply, got, err)
 		}
 	}
@@ -241,9 +241,6 @@ func TestRepositoryName(t *testing.T) {
 	for _, repo := range []string{"", "r", "o/", "/r", "o/r/x", "https://github.com/o/r", "o/r?x=1", "o/r\n"} {
 		if _, err := c.State(context.Background(), repo); err == nil {
 			t.Errorf("State accepted %q", repo)
-		}
-		if _, err := c.Milestone(context.Background(), repo, 1); err == nil {
-			t.Errorf("Milestone accepted %q", repo)
 		}
 	}
 }
@@ -260,7 +257,7 @@ func TestTokenStaysOnHost(t *testing.T) {
 		switch r.URL.Path {
 		case "/repos/o/linked":
 			fmt.Fprint(w, `{"id":42,"full_name":"o/linked"}`)
-		case "/repos/o/linked/issues":
+		case "/repositories/42/issues":
 			w.Header().Set("Link", `<`+other.URL+`/x>; rel="next"`)
 			fmt.Fprint(w, `[]`)
 		case "/repos/o/redirected":
@@ -292,7 +289,7 @@ func TestRenamedRepository(t *testing.T) {
 			http.Redirect(w, r, "/repositories/1", http.StatusMovedPermanently)
 		case "/repositories/1":
 			fmt.Fprint(w, `{"id":42,"full_name":"o/new"}`)
-		case "/repos/o/new/issues", "/repos/o/new/milestones", "/repos/o/new/releases":
+		case "/repositories/42/issues", "/repositories/42/milestones", "/repositories/42/releases":
 			fmt.Fprint(w, `[]`)
 		default:
 			t.Errorf("unexpected request %s", r.URL)
@@ -302,6 +299,22 @@ func TestRenamedRepository(t *testing.T) {
 	got, err := (&Client{BaseURL: srv.URL}).State(context.Background(), "o/old")
 	if err != nil || got.Repo != "o/new" {
 		t.Errorf("got %+v, %v; want o/new", got, err)
+	}
+}
+
+// spec: github / Permanent repository ID
+func TestReadByID(t *testing.T) {
+	replies := snapshotReplies()
+	replies["/repositories/42"] = `{"id":42,"full_name":"octocat/Renamed"}`
+	got, err := fakeGitHub(t, replies).StateByID(t.Context(), 42)
+	if err != nil || got.RepoID != 42 || got.Repo != "octocat/Renamed" || len(got.Issues) != 2 || len(got.Milestones) != 2 || len(got.Releases) != 2 {
+		t.Errorf("got %+v, %v", got, err)
+	}
+	for _, reply := range []string{`{"id":43,"full_name":"o/r"}`, `{"id":42}`, "404"} {
+		got, err := fakeGitHub(t, map[string]string{"/repositories/42": reply}).StateByID(t.Context(), 42)
+		if err == nil || got != nil {
+			t.Errorf("reply %q: got %+v, %v; want only an error", reply, got, err)
+		}
 	}
 }
 
@@ -335,8 +348,8 @@ func TestErrorMessages(t *testing.T) {
 				fmt.Fprint(w, tt.body)
 			}))
 			defer srv.Close()
-			_, err := (&Client{BaseURL: srv.URL, Token: "secret"}).Milestone(context.Background(), "o/r", 7)
-			want := "GET " + srv.URL + "/repos/o/r/milestones/7: " + tt.want
+			_, err := (&Client{BaseURL: srv.URL, Token: "secret"}).Milestone(context.Background(), 42, 7)
+			want := "GET " + srv.URL + "/repositories/42/milestones/7: " + tt.want
 			if err == nil || err.Error() != want {
 				t.Errorf("got  %v\nwant %s", err, want)
 			}

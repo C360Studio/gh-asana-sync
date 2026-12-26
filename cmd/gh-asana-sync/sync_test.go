@@ -216,7 +216,7 @@ type world struct {
 	asana                        *fakeAsana
 	asanaURL                     string
 	issues, milestones, releases string            // JSON lists
-	repoID                       int               // what o/app is now
+	takenAt                      int               // the request from which o/app is another repository; 0 is never
 	hidden                       bool              // GitHub answers 404
 	asked                        []string          // GitHub paths
 	env                          map[string]string // what the commands see
@@ -232,7 +232,6 @@ func newWorld(t *testing.T) *world {
 			{"number":2,"title":"Two","state":"open","milestone":{"number":1}},
 			{"number":3,"title":"Three","state":"open"}]`,
 		releases: `[]`,
-		repoID:   42,
 	}
 	srv := httptest.NewServer(w.asana)
 	t.Cleanup(srv.Close)
@@ -246,20 +245,41 @@ func newWorld(t *testing.T) *world {
 			rw.WriteHeader(http.StatusNotFound)
 			return
 		}
-		switch r.URL.Path {
-		case "/repos/o/app":
-			fmt.Fprintf(rw, `{"id":%d,"full_name":"o/app"}`, w.repoID)
-		case "/repos/o/old", "/repos/o/old/issues", "/repos/o/old/milestones/1": // GitHub redirects a renamed repository
-			http.Redirect(rw, r, strings.Replace(r.URL.Path, "o/old", "o/app", 1), http.StatusMovedPermanently)
-		case "/repos/o/app/issues":
-			fmt.Fprint(rw, w.issues)
-		case "/repos/o/app/milestones":
-			fmt.Fprint(rw, w.milestones)
-		case "/repos/o/app/releases":
-			fmt.Fprint(rw, w.releases)
+		// A name stands for whoever has it at this request, an ID always for the same one.
+		taken := w.takenAt > 0 && len(w.asked) >= w.takenAt
+		id, rest, name := 42, "", "o/app"
+		if taken {
+			name = "o/moved"
+		}
+		if after, ok := strings.CutPrefix(r.URL.Path, "/repositories/42"); ok {
+			rest = after
+		} else if after, ok := strings.CutPrefix(r.URL.Path, "/repos/o/app"); ok {
+			rest = after
+			if taken {
+				id, name = 99, "o/app"
+			}
+		} else if after, ok := strings.CutPrefix(r.URL.Path, "/repos/o/old"); ok { // as GitHub does after a rename
+			http.Redirect(rw, r, "/repositories/42"+after, http.StatusMovedPermanently)
+			return
+		} else {
+			t.Errorf("unexpected request %s", r.URL)
+		}
+		milestones, issues, releases := w.milestones, w.issues, w.releases
+		if id == 99 {
+			milestones, issues, releases = `[{"number":1,"title":"Other","state":"open"}]`, `[]`, `[{"tag_name":"Other"}]`
+		}
+		switch rest {
+		case "":
+			fmt.Fprintf(rw, `{"id":%d,"full_name":%q}`, id, name)
+		case "/issues":
+			fmt.Fprint(rw, issues)
+		case "/milestones":
+			fmt.Fprint(rw, milestones)
+		case "/releases":
+			fmt.Fprint(rw, releases)
 		default:
 			var all []json.RawMessage
-			json.Unmarshal([]byte(w.milestones), &all)
+			json.Unmarshal([]byte(milestones), &all)
 			for _, m := range all {
 				if strings.HasPrefix(string(m), fmt.Sprintf(`{"number":%s,`, filepath.Base(r.URL.Path))) {
 					rw.Write(m)
@@ -390,8 +410,8 @@ func TestEvents(t *testing.T) {
 		two     = "v1 | Two | done=false status=71 progress=<nil>\n"
 		stale   = `{"number":1,"title":"old","state":"open","open_issues":9,"closed_issues":0}`
 	)
-	single := []string{"/repos/o/app", "/repos/o/app/milestones/1"}
-	full := []string{"/repos/o/app", "/repos/o/app/issues", "/repos/o/app/milestones", "/repos/o/app/releases"}
+	single := []string{"/repositories/42", "/repositories/42/milestones/1"}
+	full := []string{"/repositories/42", "/repositories/42/issues", "/repositories/42/milestones", "/repositories/42/releases"}
 	for _, tc := range []struct {
 		name                string
 		event, action, rest string
@@ -447,50 +467,85 @@ func TestEvents(t *testing.T) {
 	}
 }
 
+// Another repository can take the name o/app before any request of a run. The run
+// must go on with repository 42 and give the project the same state as without that.
+//
+// spec: sync-commands / Reconcile command
 // spec: sync-commands / Event command
 // spec: sync-commands / Events that need a full sync
 // spec: planner / Permanent task identity
-func TestEventAfterRename(t *testing.T) {
-	const milestone = `{"number":1,"title":"v1","state":"open"}`
+func TestNameTakenByAnother(t *testing.T) {
+	const (
+		milestone = `{"number":1,"title":"v1","state":"open"}`
+		issue     = `"issue":{"number":1,"title":"One","state":"open","milestone":` + milestone + `}`
+		noV1      = `[{"number":2,"title":"v2","state":"closed"}]`
+	)
 	for _, tc := range []struct {
 		name, event, action, rest string
-		milestones                string
+		milestones                string // when they differ from what was synced before
+		requests                  int
 	}{
-		{"milestone", "milestone", "edited", `"milestone":` + milestone, `[{"number":1,"title":"v1","state":"open","open_issues":2,"closed_issues":2}]`},
-		{"issue", "issues", "edited", `"issue":{"number":1,"title":"One","state":"open","milestone":` + milestone + `}`, `[{"number":1,"title":"v1","state":"open","open_issues":2,"closed_issues":2}]`},
-		{"milestone gone", "issues", "edited", `"issue":{"number":1,"title":"One","state":"open","milestone":` + milestone + `}`, `[]`},
-		{"release", "release", "published", `"release":{"tag_name":"v9"}`, `[{"number":1,"title":"v1","state":"open","open_issues":2,"closed_issues":2}]`},
+		{name: "reconcile", requests: 4},
+		{name: "release", event: "release", action: "published", rest: `"release":{"tag_name":"v9"}`, requests: 4},
+		{name: "milestone", event: "milestone", action: "edited", rest: `"milestone":` + milestone, requests: 2},
+		{name: "issue", event: "issues", action: "edited", rest: issue, requests: 2},
+		{name: "milestone gone", event: "issues", action: "edited", rest: issue, milestones: noV1, requests: 6},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			// Another repository has taken the name.
+		run := func(t *testing.T, takenAt int) (project string, writes int) {
 			w := newWorld(t)
 			w.mustRun("reconcile")
-			w.repoID, w.milestones = 99, tc.milestones
-			w.event(tc.event, tc.action, tc.rest)
-			code, stdout, stderr, _ := w.run("event")
-			if code != 1 || stdout != "" || !strings.Contains(stderr, "about repository 42, but o/app is now repository 99") {
-				t.Errorf("exit = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+			if tc.milestones != "" {
+				w.milestones = tc.milestones
 			}
-			if w.asana.writes != 0 {
-				t.Errorf("sent %d writes", w.asana.writes)
+			w.takenAt = takenAt
+			if tc.event == "" {
+				w.mustRun("reconcile")
+			} else {
+				w.event(tc.event, tc.action, tc.rest)
+				w.mustRun("event")
 			}
-			w.wantProject(synced)
-
-			// The same repository under a new name.
-			w.repoID = 42
-			payload, err := os.ReadFile(w.env["GITHUB_EVENT_PATH"])
-			if err != nil {
-				t.Fatal(err)
+			if len(w.asked) != tc.requests {
+				t.Errorf("sent %d GitHub requests, want %d: %q", len(w.asked), tc.requests, w.asked)
 			}
-			if err := os.WriteFile(w.env["GITHUB_EVENT_PATH"], bytes.Replace(payload, []byte("o/app"), []byte("o/old"), 1), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			w.mustRun("event")
-			if got := w.asana.String(); !strings.Contains(got, "[Gate] app: v1") {
-				t.Errorf("the gate does not have the new name:\n%s", got)
-			}
-		})
+			return w.asana.String(), w.asana.writes
+		}
+		want, wantWrites := run(t, 0)
+		if tc.milestones == "" && (want != synced || wantWrites != 0) {
+			t.Fatalf("%s: the project changed without a reason:\n%s", tc.name, want)
+		}
+		first := 1
+		if tc.event == "" {
+			first = 2 // a typed name means whoever has it when the run starts
+		}
+		for at := first; at <= tc.requests; at++ {
+			t.Run(fmt.Sprintf("%s, request %d", tc.name, at), func(t *testing.T) {
+				got, writes := run(t, at)
+				// The gate follows the repository's new name if that was known in time.
+				got = strings.ReplaceAll(got, "[Gate] moved:", "[Gate] app:")
+				if got != want {
+					t.Errorf("project:\n%swant:\n%s", got, want)
+				}
+				if tc.milestones == "" && at > 1 && writes != 0 {
+					t.Errorf("sent %d writes", writes)
+				}
+			})
+		}
 	}
+}
+
+// spec: sync-commands / Event command
+// spec: planner / Permanent task identity
+func TestRenamedRepository(t *testing.T) {
+	w := newWorld(t)
+	w.mustRun("reconcile")
+	w.takenAt = 1 // now o/moved
+	w.event("milestone", "edited", `"milestone":{"number":1,"title":"v1","state":"open"}`)
+	w.mustRun("event")
+	w.wantProject(strings.ReplaceAll(synced, "] app:", "] moved:"))
+
+	w = newWorld(t)
+	w.mustRun("reconcile", "--repo", "o/old") // redirected
+	w.wantProject(synced)
 }
 
 // spec: sync-commands / Event command
