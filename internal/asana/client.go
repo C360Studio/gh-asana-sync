@@ -26,6 +26,15 @@ const (
 	maxRetryAfter  = 2 * time.Minute
 )
 
+// ErrRejected matches errors for a request that Asana refused, so that sending it
+// again would not help. It is not used for rate limits or faults.
+var ErrRejected = errors.New("rejected")
+
+// rejection marks err as ErrRejected without changing its text.
+type rejection struct{ error }
+
+func (rejection) Is(target error) bool { return target == ErrRejected }
+
 // isGID reports whether s is a usable GID: the config loader accepts only digits.
 func isGID(s string) bool { return s != "" && strings.Trim(s, "0123456789") == "" }
 
@@ -160,6 +169,8 @@ func (c *Client) request(ctx context.Context, method, path string, data, out any
 			}
 		case resp.StatusCode >= 500:
 			err = statusError(resp, answer)
+		case resp.StatusCode >= 400:
+			err, retry = rejection{statusError(resp, answer)}, false
 		default:
 			err, retry = statusError(resp, answer), false
 		}

@@ -16,8 +16,10 @@ import (
 const usage = `usage: gh-asana-sync <command> [flags]
 
 commands:
-  inspect    print a config for an Asana project, with the IDs to fill in
-  validate   check a config file
+  event       sync what a GitHub Actions event is about
+  inspect     print a config for an Asana project, with the IDs to fill in
+  reconcile   sync a whole repository
+  validate    check a config file
 `
 
 // Exit codes: a script can tell a bad config from a mistyped command.
@@ -37,6 +39,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 	switch args[0] {
+	case "event", "reconcile":
+		return syncProject(args[0], args[1:], asana.DefaultBaseURL, os.Getenv, stdout, stderr)
 	case "inspect":
 		return inspect(args[1:], asana.DefaultBaseURL, os.Getenv("ASANA_PAT"), stdout, stderr)
 	case "validate":
