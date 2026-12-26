@@ -64,7 +64,7 @@ func TestParseEventFixtures(t *testing.T) {
 			if err != nil || !handled {
 				t.Fatalf("handled = %v, err = %v; want handled", handled, err)
 			}
-			want := EventEnvelope{Name: tt.name, Action: tt.action, Repo: "Codertocat/Hello-World",
+			want := EventEnvelope{Name: tt.name, Action: tt.action, RepoID: 186853002, Repo: "Codertocat/Hello-World",
 				Milestone: tt.milestone, Issue: tt.issue, Release: tt.release}
 			if !reflect.DeepEqual(got, want) {
 				g, _ := json.Marshal(got)
@@ -81,7 +81,7 @@ func TestParseEventNotHandled(t *testing.T) {
 		{"action outside the list", "issues", string(readFixture(t, "issues_pinned"))},
 		{"release action outside the list", "release", `{"action":"deleted"}`},
 		{"event outside the list", "push", `{"ref":"refs/heads/main"}`},
-		{"pull request without a milestone", "issues", `{"action":"labeled","repository":{"full_name":"o/r"},"issue":{"number":2,"pull_request":{}}}`},
+		{"pull request without a milestone", "issues", `{"action":"labeled","repository":{"id":42,"full_name":"o/r"},"issue":{"number":2,"pull_request":{}}}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.desc, func(t *testing.T) {
@@ -94,8 +94,9 @@ func TestParseEventNotHandled(t *testing.T) {
 }
 
 // spec: github / Unhandled events and damaged payloads
+// spec: github / Permanent repository ID
 func TestParseEventDamaged(t *testing.T) {
-	const repo = `"repository":{"full_name":"o/r"}`
+	const repo = `"repository":{"id":42,"full_name":"o/r"}`
 	tests := []struct{ desc, name, payload, want string }{
 		{"empty file", "issues", ``, "JSON"},
 		{"cut short", "issues", `{"action":"opened",`, "JSON"},
@@ -109,7 +110,8 @@ func TestParseEventDamaged(t *testing.T) {
 		{"release without tag", "release", `{"action":"published","release":{},` + repo + `}`, "release has no tag"},
 		{"untagged draft", "release", `{"action":"published","release":{"draft":true},` + repo + `}`, "still a draft"},
 		{"tagged draft", "release", `{"action":"published","release":{"tag_name":"v1","draft":true},` + repo + `}`, "still a draft"},
-		{"no repository", "issues", `{"action":"opened","issue":{"number":1}}`, "no repository name"},
+		{"no repository", "issues", `{"action":"opened","issue":{"number":1}}`, "repository has no name"},
+		{"repository without ID", "issues", `{"action":"opened","issue":{"number":1},"repository":{"full_name":"o/r"}}`, "repository has no ID"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.desc, func(t *testing.T) {
@@ -128,11 +130,11 @@ func TestParseEventDamaged(t *testing.T) {
 //
 // spec: github / Webhook event parsing
 func TestParseEventSetsOnlyItsKind(t *testing.T) {
-	const payload = `,"repository":{"full_name":"o/r"},"milestone":{"number":7},"issue":{"number":1},"release":{"tag_name":"v1"}}`
+	const payload = `,"repository":{"id":42,"full_name":"o/r"},"milestone":{"number":7},"issue":{"number":1},"release":{"tag_name":"v1"}}`
 	for name, want := range map[string]EventEnvelope{
-		"milestone": {Name: "milestone", Action: "edited", Repo: "o/r", Milestone: &Milestone{Number: 7}},
-		"issues":    {Name: "issues", Action: "edited", Repo: "o/r", Issue: &Issue{Number: 1}},
-		"release":   {Name: "release", Action: "published", Repo: "o/r", Release: &Release{Tag: "v1"}},
+		"milestone": {Name: "milestone", Action: "edited", RepoID: 42, Repo: "o/r", Milestone: &Milestone{Number: 7}},
+		"issues":    {Name: "issues", Action: "edited", RepoID: 42, Repo: "o/r", Issue: &Issue{Number: 1}},
+		"release":   {Name: "release", Action: "published", RepoID: 42, Repo: "o/r", Release: &Release{Tag: "v1"}},
 	} {
 		got, handled, err := ParseEvent(name, []byte(`{"action":"`+want.Action+`"`+payload))
 		if err != nil || !handled || !reflect.DeepEqual(got, want) {
@@ -172,7 +174,7 @@ func TestParseEventMilestoneChange(t *testing.T) {
 	for _, tt := range tests {
 		for kind, extra := range map[string]string{"issue": ``, "pull request": `,"pull_request":{}`} {
 			t.Run(kind+" "+tt.action+" "+tt.changed+" "+tt.current, func(t *testing.T) {
-				payload := `{"action":"` + tt.action + `","repository":{"full_name":"o/r"},"milestone":` + tt.changed +
+				payload := `{"action":"` + tt.action + `","repository":{"id":42,"full_name":"o/r"},"milestone":` + tt.changed +
 					`,"issue":{"number":1,"milestone":` + tt.current + extra + `}}`
 				env, handled, err := ParseEvent("issues", []byte(payload))
 				if tt.want == 0 {

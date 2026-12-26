@@ -8,15 +8,15 @@ import (
 // TaskFields are the fields to write on a task. Nil ones are not sent, so
 // Asana keeps what people entered there.
 type TaskFields struct {
-	Name            *string
-	Notes           *string
-	Completed       *bool
-	DueOn           *string // YYYY-MM-DD; empty clears the date
-	ResourceSubtype *string // default_task or milestone
+	Name            *string `json:"name,omitempty"`
+	Notes           *string `json:"notes,omitempty"`
+	Completed       *bool   `json:"completed,omitempty"`
+	DueOn           *string `json:"due_on,omitempty"`           // YYYY-MM-DD; empty clears the date
+	ResourceSubtype *string `json:"resource_subtype,omitempty"` // default_task or milestone
 	// CustomFields is keyed by field GID. A value is a string for text, a
 	// number, an option GID for enum, a list of them for multi_enum, or nil to
 	// clear the field.
-	CustomFields map[string]any
+	CustomFields map[string]any `json:"custom_fields,omitempty"`
 }
 
 func (f TaskFields) data() map[string]any {

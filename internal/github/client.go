@@ -39,13 +39,12 @@ func (c *Client) State(ctx context.Context, repo string) (*RepoState, error) {
 	if !repoName.MatchString(repo) {
 		return nil, fmt.Errorf("repository %q: must be owner/name", repo)
 	}
-	// Tasks are found by a key holding this name, so use GitHub's spelling.
 	var r apiRepo
 	if _, err := c.get(ctx, c.url("/repos/"+repo), &r); err != nil {
 		return nil, err
 	}
-	if r.FullName == "" {
-		return nil, fmt.Errorf("repository %q: GitHub's reply has no name", repo)
+	if err := r.check(); err != nil {
+		return nil, fmt.Errorf("GET %s: %w", c.url("/repos/"+repo), err)
 	}
 	base := "/repos/" + r.FullName
 
@@ -64,7 +63,7 @@ func (c *Client) State(ctx context.Context, repo string) (*RepoState, error) {
 		return nil, err
 	}
 
-	state := &RepoState{Repo: r.FullName}
+	state := &RepoState{RepoID: r.ID, Repo: r.FullName}
 	for _, i := range issues {
 		if i.PullRequest == nil {
 			state.Issues = append(state.Issues, i.normalize())

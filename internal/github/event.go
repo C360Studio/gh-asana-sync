@@ -13,6 +13,7 @@ import (
 type EventEnvelope struct {
 	Name   string // as in GITHUB_EVENT_NAME
 	Action string
+	RepoID int64
 	Repo   string // full name
 	// On an issue event, Milestone is the one whose counts the event may have
 	// changed: the removed one for demilestoned, else the issue's own, or nil.
@@ -51,12 +52,12 @@ func ParseEvent(name string, payload []byte) (env EventEnvelope, handled bool, e
 		return EventEnvelope{}, false, nil
 	}
 
-	env = EventEnvelope{Name: name, Action: p.Action, Repo: p.Repository.FullName}
+	env = EventEnvelope{Name: name, Action: p.Action, RepoID: p.Repository.ID, Repo: p.Repository.FullName}
 	fail := func(err error) (EventEnvelope, bool, error) {
 		return EventEnvelope{}, false, fmt.Errorf("%s %s event: %w", name, p.Action, err)
 	}
-	if env.Repo == "" {
-		return fail(errors.New("payload has no repository name"))
+	if err := p.Repository.check(); err != nil {
+		return fail(err)
 	}
 	if p.Milestone != nil {
 		if err := p.Milestone.check(); err != nil {
