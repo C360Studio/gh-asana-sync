@@ -7,6 +7,7 @@
 *.dll
 *.so
 *.dylib
+/gh-asana-sync
 
 # Test binary, built with `go test -c`
 *.test
