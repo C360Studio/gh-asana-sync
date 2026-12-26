@@ -2,7 +2,10 @@
 // a GitHub Actions event or from the REST API.
 package github
 
-import "time"
+import (
+	"errors"
+	"time"
+)
 
 // RepoState is everything the sync needs to know about one repository.
 type RepoState struct {
@@ -41,7 +44,9 @@ type Release struct {
 	Prerelease bool
 }
 
-// The api types are GitHub's JSON, which events and API replies share.
+// The api types are GitHub's JSON, which events and API replies share. JSON that
+// lacks a field decodes without error, so check finds an item that cannot be
+// told from others; it must pass before normalize.
 
 type apiRepo struct {
 	FullName string `json:"full_name"`
@@ -55,6 +60,13 @@ type apiMilestone struct {
 	DueOn        *time.Time `json:"due_on"`
 	OpenIssues   int        `json:"open_issues"`
 	ClosedIssues int        `json:"closed_issues"`
+}
+
+func (m apiMilestone) check() error {
+	if m.Number <= 0 {
+		return errors.New("a milestone has no number")
+	}
+	return nil
 }
 
 func (m apiMilestone) normalize() Milestone {
@@ -85,6 +97,16 @@ type apiIssue struct {
 	PullRequest *struct{}     `json:"pull_request"` // set only on pull requests
 }
 
+func (i apiIssue) check() error {
+	if i.Number <= 0 {
+		return errors.New("an issue has no number")
+	}
+	if i.Milestone != nil {
+		return i.Milestone.check()
+	}
+	return nil
+}
+
 func (i apiIssue) normalize() Issue {
 	out := Issue{Number: i.Number, Title: i.Title, URL: i.HTMLURL, Closed: i.State == "closed"}
 	for _, l := range i.Labels {
@@ -102,6 +124,14 @@ type apiRelease struct {
 	HTMLURL    string `json:"html_url"`
 	Draft      bool   `json:"draft"`
 	Prerelease bool   `json:"prerelease"`
+}
+
+// A draft may not have its tag yet, and is never used.
+func (r apiRelease) check() error {
+	if r.TagName == "" && !r.Draft {
+		return errors.New("a release has no tag")
+	}
+	return nil
 }
 
 func (r apiRelease) normalize() Release {

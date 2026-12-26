@@ -1,6 +1,7 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,7 +24,7 @@ var requestTimeout = 30 * time.Second
 
 var (
 	repoName = regexp.MustCompile(`^[\w.-]+/[\w.-]+$`)
-	nextLink = regexp.MustCompile(`<([^>]*)>;\s*rel="next"`)
+	nextLink = regexp.MustCompile(`(?i)<([^>]*)>[^<,]*;\s*rel="?next\b`)
 )
 
 // Client reads from the GitHub REST API. It does not retry.
@@ -90,19 +91,27 @@ func (c *Client) Milestone(ctx context.Context, repo string, number int) (*Miles
 	if _, err := c.get(ctx, c.url(fmt.Sprintf("/repos/%s/milestones/%d", repo, number)), &m); err != nil {
 		return nil, err
 	}
+	if m.Number != number {
+		return nil, fmt.Errorf("milestone %d of %s: GitHub's reply is about milestone %d", number, repo, m.Number)
+	}
 	out := m.normalize()
 	return &out, nil
 }
 
 func (c *Client) url(path string) string { return strings.TrimSuffix(c.BaseURL, "/") + path }
 
-func list[T any](ctx context.Context, c *Client, path string) ([]T, error) {
+func list[T interface{ check() error }](ctx context.Context, c *Client, path string) ([]T, error) {
 	var all []T
 	for next := c.url(path); next != ""; {
 		var page []T
 		var err error
 		if next, err = c.get(ctx, next, &page); err != nil {
 			return nil, err
+		}
+		for _, item := range page {
+			if err := item.check(); err != nil {
+				return nil, fmt.Errorf("GET %s: %w", c.url(path), err)
+			}
 		}
 		all = append(all, page...)
 	}
@@ -139,15 +148,24 @@ func (c *Client) get(ctx context.Context, target string, out any) (next string, 
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("GET %s: %w", target, statusError(resp))
 	}
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+	// Unmarshal, unlike a Decoder, rejects anything after the first value. A null
+	// would decode as an empty list or item.
+	body, err := io.ReadAll(resp.Body)
+	if err == nil {
+		err = json.Unmarshal(body, out)
+	}
+	if err == nil && bytes.Equal(bytes.TrimSpace(body), []byte("null")) {
+		err = errors.New("it is null")
+	}
+	if err != nil {
 		return "", fmt.Errorf("GET %s: reading the reply: %w", target, err)
 	}
 
-	match := nextLink.FindStringSubmatch(resp.Header.Get("Link"))
+	match := nextLink.FindStringSubmatch(strings.Join(resp.Header.Values("Link"), ", "))
 	if match == nil {
 		return "", nil
 	}
-	u, err := req.URL.Parse(match[1])
+	u, err := resp.Request.URL.Parse(match[1])
 	if err == nil {
 		err = sameHost(req.URL, u)
 	}

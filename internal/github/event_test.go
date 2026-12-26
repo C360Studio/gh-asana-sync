@@ -100,13 +100,13 @@ func TestParseEventDamaged(t *testing.T) {
 		{"empty file", "issues", ``, "JSON"},
 		{"cut short", "issues", `{"action":"opened",`, "JSON"},
 		{"no action", "issues", `{` + repo + `}`, "no action"},
-		{"no issue", "issues", `{"action":"opened",` + repo + `}`, "no issue number"},
-		{"issue without number", "issues", `{"action":"opened","issue":{},` + repo + `}`, "no issue number"},
-		{"issue milestone without number", "issues", `{"action":"opened","issue":{"number":1,"milestone":{}},` + repo + `}`, "no milestone number"},
+		{"no issue", "issues", `{"action":"opened",` + repo + `}`, "no issue"},
+		{"issue without number", "issues", `{"action":"opened","issue":{},` + repo + `}`, "issue has no number"},
+		{"issue milestone without number", "issues", `{"action":"opened","issue":{"number":1,"milestone":{}},` + repo + `}`, "milestone has no number"},
 		{"no milestone", "milestone", `{"action":"closed",` + repo + `}`, "no milestone"},
-		{"milestone without number", "milestone", `{"action":"closed","milestone":{},` + repo + `}`, "no milestone number"},
-		{"no release", "release", `{"action":"published",` + repo + `}`, "no release tag"},
-		{"release without tag", "release", `{"action":"published","release":{},` + repo + `}`, "no release tag"},
+		{"milestone without number", "milestone", `{"action":"closed","milestone":{},` + repo + `}`, "milestone has no number"},
+		{"no release", "release", `{"action":"published",` + repo + `}`, "no release"},
+		{"release without tag", "release", `{"action":"published","release":{},` + repo + `}`, "release has no tag"},
 		{"no repository", "issues", `{"action":"opened","issue":{"number":1}}`, "no repository name"},
 	}
 	for _, tt := range tests {
@@ -119,5 +119,56 @@ func TestParseEventDamaged(t *testing.T) {
 				t.Errorf("got %+v, %v with the error", env, handled)
 			}
 		})
+	}
+}
+
+// An issue or pull request that joins or leaves a milestone must say which one,
+// or its counts would never be refreshed.
+//
+// spec: github / Webhook event parsing
+// spec: github / Unhandled events and damaged payloads
+func TestParseEventMilestoneChange(t *testing.T) {
+	const lost = "does not say which milestone"
+	const noNumber = "milestone has no number"
+	tests := []struct {
+		action, changed, current string // JSON of the two milestones
+		want                     int    // affected milestone, or 0 for an error
+		wantErr                  string
+	}{
+		{"demilestoned", `{"number":7}`, `null`, 7, ""},
+		{"demilestoned", `{"number":7}`, `{"number":8}`, 7, ""}, // moved on to 8
+		{"demilestoned", `null`, `null`, 0, lost},
+		{"demilestoned", `null`, `{"number":8}`, 0, lost},
+		{"demilestoned", `{"number":7}`, `{"number":7}`, 0, lost},
+		{"demilestoned", `{}`, `null`, 0, noNumber},
+		{"demilestoned", `{"number":7}`, `{}`, 0, noNumber},
+		{"milestoned", `{"number":7}`, `{"number":7}`, 7, ""},
+		{"milestoned", `null`, `null`, 0, lost},
+		{"milestoned", `{"number":7}`, `null`, 0, lost},
+		{"milestoned", `null`, `{"number":7}`, 0, lost},
+		{"milestoned", `{"number":7}`, `{"number":8}`, 0, lost},
+		{"milestoned", `{}`, `{"number":7}`, 0, noNumber},
+		{"milestoned", `{"number":7}`, `{}`, 0, noNumber},
+	}
+	for _, tt := range tests {
+		for kind, extra := range map[string]string{"issue": ``, "pull request": `,"pull_request":{}`} {
+			t.Run(kind+" "+tt.action+" "+tt.changed+" "+tt.current, func(t *testing.T) {
+				payload := `{"action":"` + tt.action + `","repository":{"full_name":"o/r"},"milestone":` + tt.changed +
+					`,"issue":{"number":1,"milestone":` + tt.current + extra + `}}`
+				env, handled, err := ParseEvent("issues", []byte(payload))
+				if tt.want == 0 {
+					if err == nil || !strings.Contains(err.Error(), tt.wantErr) || handled || env != (EventEnvelope{}) {
+						t.Errorf("got %+v, %v, %v; want only an error with %q", env, handled, err, tt.wantErr)
+					}
+					return
+				}
+				if err != nil || !handled || env.Milestone == nil || env.Milestone.Number != tt.want {
+					t.Errorf("got %+v, %v, %v; want milestone %d", env, handled, err, tt.want)
+				}
+				if (env.Issue != nil) != (kind == "issue") {
+					t.Errorf("Issue = %+v for a %s", env.Issue, kind)
+				}
+			})
+		}
 	}
 }

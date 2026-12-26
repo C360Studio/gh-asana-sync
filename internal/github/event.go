@@ -52,19 +52,32 @@ func ParseEvent(name string, payload []byte) (env EventEnvelope, handled bool, e
 	}
 
 	env = EventEnvelope{Name: name, Action: p.Action, Repo: p.Repository.FullName}
+	fail := func(err error) (EventEnvelope, bool, error) {
+		return EventEnvelope{}, false, fmt.Errorf("%s %s event: %w", name, p.Action, err)
+	}
+	if env.Repo == "" {
+		return fail(errors.New("payload has no repository name"))
+	}
+	if p.Milestone != nil {
+		if err := p.Milestone.check(); err != nil {
+			return fail(err)
+		}
+	}
 	milestone := p.Milestone
 	switch name {
 	case "milestone":
 		if milestone == nil {
-			err = errors.New("payload has no milestone")
+			return fail(errors.New("payload has no milestone"))
 		}
 	case "issues":
-		if p.Issue == nil || p.Issue.Number == 0 {
-			err = errors.New("payload has no issue number")
-			break
+		if p.Issue == nil {
+			return fail(errors.New("payload has no issue"))
 		}
-		if milestone == nil {
-			milestone = p.Issue.Milestone
+		if err := p.Issue.check(); err != nil {
+			return fail(err)
+		}
+		if milestone, err = affectedMilestone(p.Action, p.Milestone, p.Issue.Milestone); err != nil {
+			return fail(err)
 		}
 		if p.Issue.PullRequest == nil {
 			issue := p.Issue.normalize()
@@ -73,25 +86,38 @@ func ParseEvent(name string, payload []byte) (env EventEnvelope, handled bool, e
 			return EventEnvelope{}, false, nil
 		}
 	case "release":
-		if p.Release == nil || p.Release.TagName == "" {
-			err = errors.New("payload has no release tag")
-			break
+		if p.Release == nil {
+			return fail(errors.New("payload has no release"))
+		}
+		if err := p.Release.check(); err != nil {
+			return fail(err)
 		}
 		release := p.Release.normalize()
 		env.Release = &release
 	}
 	if milestone != nil {
-		if milestone.Number == 0 {
-			err = errors.New("payload has no milestone number")
-		}
 		m := milestone.normalize()
 		env.Milestone = &m
 	}
-	if env.Repo == "" {
-		err = errors.New("payload has no repository name")
-	}
-	if err != nil {
-		return EventEnvelope{}, false, fmt.Errorf("%s %s event: %w", name, p.Action, err)
-	}
 	return env, true, nil
+}
+
+// affectedMilestone picks the milestone whose counts an issue event may have
+// changed. changed is the one the issue joined or left, which GitHub sends beside
+// the issue; current is the issue's own.
+func affectedMilestone(action string, changed, current *apiMilestone) (*apiMilestone, error) {
+	switch action {
+	case "milestoned":
+		if changed == nil || current == nil || changed.Number != current.Number {
+			return nil, errors.New("payload does not say which milestone the issue joined")
+		}
+		return changed, nil
+	case "demilestoned":
+		// The issue may already be in another milestone, but not still in this one.
+		if changed == nil || current != nil && changed.Number == current.Number {
+			return nil, errors.New("payload does not say which milestone the issue left")
+		}
+		return changed, nil
+	}
+	return current, nil
 }

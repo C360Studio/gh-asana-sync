@@ -105,9 +105,9 @@ func TestState(t *testing.T) {
 
 // spec: github / Complete repository snapshot
 func TestStateIsAllOrNothing(t *testing.T) {
-	// Each request in turn fails, then answers with a reply that is cut short.
+	// Each request in turn fails, or succeeds with a damaged reply.
 	for path := range snapshotReplies() {
-		for _, reply := range []string{"502", `[{"number":`} {
+		for _, reply := range []string{"502", `[{"number":`, ``, `null`, `[]junk`, `[][]`, `[{}]`, `[null]`, `{}`} {
 			t.Run(path+" "+reply, func(t *testing.T) {
 				replies := snapshotReplies()
 				replies[path] = reply
@@ -118,12 +118,92 @@ func TestStateIsAllOrNothing(t *testing.T) {
 			})
 		}
 	}
+	const base = "/repos/octocat/Hello-World"
+	for path, reply := range map[string]string{
+		"/repos/octocat/hello-world": `{"full_name":"octocat/Hello-World"}junk`,
+		base + "/issues":             `[{"number":1},{"title":"no number","pull_request":{}}]`,
+		base + "/issues?page=2":      `[{"number":1,"milestone":{"title":"no number"}}]`,
+		base + "/milestones?page=2":  `[{"number":-1}]`,
+		base + "/releases?page=2":    `[{"tag_name":"v1"},{"name":"no tag"}]`,
+	} {
+		t.Run(path+" "+reply, func(t *testing.T) {
+			replies := snapshotReplies()
+			replies[path] = reply
+			got, err := fakeGitHub(t, replies).State(context.Background(), "octocat/hello-world")
+			if err == nil || got != nil {
+				t.Errorf("got %+v, %v; want only an error", got, err)
+			}
+		})
+	}
 	t.Run("reply without a name", func(t *testing.T) {
 		got, err := fakeGitHub(t, map[string]string{"/repos/o/r": `{}`}).State(context.Background(), "o/r")
 		if err == nil || got != nil {
 			t.Errorf("got %+v, %v; want only an error", got, err)
 		}
 	})
+}
+
+// spec: github / Complete repository snapshot
+func TestStateEmptyRepository(t *testing.T) {
+	got, err := fakeGitHub(t, map[string]string{
+		"/repos/o/r":            `{"full_name":"o/r"}`,
+		"/repos/o/r/issues":     `[]`,
+		"/repos/o/r/milestones": ` [ ] `,
+		"/repos/o/r/releases":   `[{"tag_name":"","draft":true}]`, // a draft may lack a tag
+	}).State(context.Background(), "o/r")
+	if want := (&RepoState{Repo: "o/r"}); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v, %v; want %+v", got, err, want)
+	}
+}
+
+// A Link header may be split over several fields, and written in several ways.
+//
+// spec: github / Complete repository snapshot
+func TestNextPageLink(t *testing.T) {
+	rows := map[string][2]string{
+		"issues":     {`[{"number":1}]`, `[{"number":2}]`},
+		"milestones": {`[{"number":1}]`, `[{"number":2}]`},
+		"releases":   {`[{"tag_name":"1"}]`, `[{"tag_name":"2"}]`},
+	}
+	for desc, links := range map[string][]string{
+		"one field":        {`<?page=9>; rel="last", <?page=2>; rel="next"`},
+		"second field":     {`<?page=9>; rel="last"`, `<?page=2>; rel="next"`},
+		"first field":      {`<?page=2>; rel="next"`, `<?page=9>; rel="last"`},
+		"unquoted":         {`<?page=9>; rel=last, <?page=2>; rel=next`},
+		"another param":    {`<?page=2>; title="x"; rel="next"`},
+		"comma in address": {`<?page=9&l=a,b>; rel="last", <?page=2&l=a,b>; rel="next"`},
+	} {
+		t.Run(desc, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				pages, ok := rows[strings.TrimPrefix(r.URL.Path, "/repos/o/r/")]
+				switch {
+				case !ok:
+					fmt.Fprint(w, `{"full_name":"o/r"}`)
+				case r.URL.Query().Get("page") == "":
+					for _, l := range links {
+						w.Header().Add("Link", l)
+					}
+					fmt.Fprint(w, pages[0])
+				case r.URL.Query().Get("page") == "2":
+					w.Header().Set("Link", `<?page=1>; rel="prev"`)
+					fmt.Fprint(w, pages[1])
+				default:
+					t.Errorf("unexpected request %s", r.URL)
+				}
+			}))
+			defer srv.Close()
+			got, err := (&Client{BaseURL: srv.URL}).State(context.Background(), "o/r")
+			want := &RepoState{
+				Repo:       "o/r",
+				Issues:     []Issue{{Number: 1}, {Number: 2}},
+				Milestones: []Milestone{{Number: 1}, {Number: 2}},
+				Releases:   []Release{{Tag: "1"}, {Tag: "2"}},
+			}
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Errorf("got %+v, %v; want %+v", got, err, want)
+			}
+		})
+	}
 }
 
 // spec: github / Current milestone counts
@@ -143,6 +223,12 @@ func TestMilestone(t *testing.T) {
 	}
 	if got, err := c.Milestone(context.Background(), "o/r", 9); err == nil || errors.Is(err, ErrNotFound) || got != nil {
 		t.Errorf("server error: got %+v, %v; want an error other than ErrNotFound", got, err)
+	}
+	for _, reply := range []string{`null`, `{}`, ``, `{"number":7}junk`, `{"number":8}`} {
+		c := fakeGitHub(t, map[string]string{"/repos/o/r/milestones/7": reply})
+		if got, err := c.Milestone(context.Background(), "o/r", 7); err == nil || errors.Is(err, ErrNotFound) || got != nil {
+			t.Errorf("reply %q: got %+v, %v; want an error other than ErrNotFound", reply, got, err)
+		}
 	}
 }
 

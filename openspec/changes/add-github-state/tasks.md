@@ -5,4 +5,7 @@
 - [x] 2. `Client.State`. Premise: decisions 4 to 6. Check: `httptest.Server` tests cover several pages of each list, pull requests left out, drafts left out, the name's spelling, a failure on a later page returning no state, a next link to another host, and cancellation.
 - [x] 3. `Client.Milestone`. Premise: decision 1. Check: tests cover fresh counts, a missing milestone and a rate limit.
 - [x] 4. Mutation results and whether generated checks are used, recorded on the pull request. Check: `task verify` passes on a clean tree and `Required` is green.
+- [x] 4.1. Review round 1: find the next page in any `Link` field. Premise: `Header.Get` reads only the first. Check: `TestNextPageLink`.
+- [x] 4.2. Review round 1: reject null, trailing data and items without identity in every reply. Premise: these decode without an error. Check: `TestStateIsAllOrNothing`, `TestStateEmptyRepository`, `TestMilestone`.
+- [x] 4.3. Review round 1: a `milestoned` or `demilestoned` event must name its milestone. Premise: the approved scenario "Issue leaves a milestone". Check: `TestParseEventMilestoneChange`.
 - [ ] 5. Archive this change after the approving review record. Check: `ateam state spec-check` passes.
