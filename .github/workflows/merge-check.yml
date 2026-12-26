@@ -1,0 +1,87 @@
+name: Merge check
+
+# Reruns on edited, because the reviewer finishes by adding reviewed-by: to the
+# pull request description. pull_request, not pull_request_target, as ateam's
+# adoption guide says for a public repository: a pull request that edits this
+# file is therefore judged by its own copy, and review is the guard.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+
+# Queued, never cancelled: a cancelled Merge check would sit beside a passing
+# one at the same head.
+concurrency:
+  group: merge-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  ATEAM_VERSION: v0.7.1
+
+jobs:
+  # Answers awaiting=true for a code pull request with no review yet, so that
+  # Merge check stays absent instead of failing.
+  awaiting:
+    name: Merge check probe
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+      checks: read
+    outputs:
+      awaiting: ${{ steps.probe.outputs.awaiting }}
+    steps:
+      # ateam v0.7.1 needs Go 1.26.4. No cache: one written by the pull
+      # request's own jobs must not reach the binary that judges it.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.4'
+          cache: false
+      - run: go install "github.com/c360studio/ateam/cmd/ateam@$ATEAM_VERSION"
+      - name: Is the pull request awaiting its review record
+        id: probe
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          # Print the gate's reason even when it fails; bash -e would end the step first.
+          out=$(ateam review gate --awaiting "$PR_NUMBER") || { rc=$?; printf '%s\n' "$out"; exit "$rc"; }
+          printf '%s\n' "$out"
+          printf '%s\n' "$out" | grep -xE 'awaiting=(true|false)' >> "$GITHUB_OUTPUT"
+
+  # Renamed whenever it is skipped, because GitHub counts a skipped check as
+  # passing. A failed probe leaves no answer, so the full check runs.
+  merge-check:
+    needs: awaiting
+    name: ${{ github.event.pull_request.draft && 'Merge check (draft, skipped)' || needs.awaiting.outputs.awaiting == 'true' && 'Merge check (awaiting review record, skipped)' || 'Merge check' }}
+    if: ${{ always() && !github.event.pull_request.draft && needs.awaiting.outputs.awaiting != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      # The base commit: the policy must not come from the tree it judges.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.4'
+          cache: false
+      - run: go install "github.com/c360studio/ateam/cmd/ateam@$ATEAM_VERSION"
+      - name: Check the up-to-date rule, the review and its strength, and known flakes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: ateam review gate "$PR_NUMBER"
