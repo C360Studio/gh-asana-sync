@@ -6,7 +6,7 @@ Opened at `f727b2e`:
 
 - `internal/sync` does not exist. Its only caller will be #5.
 - `internal/github/github.go:11-16`: `RepoState` names the repository by full name only; `:51-53` reads only `full_name`. Every event fixture that has a `repository` already carries its `id`.
-- `internal/github/event.go:14-23`: an `issues` event about a pull request sets a milestone and no issue. `:25` lists `milestone` `deleted`, whose payload may still say open.
+- `internal/github/event.go:10-21`: an `issues` event about a pull request sets a milestone and no issue. `:25` lists `milestone` `deleted`, whose payload may still say open.
 - `internal/github/client.go:36-37`: `State` is complete or an error, so an absent issue is really gone.
 - `internal/asana/project.go:22-28`: `CustomField` has a type but no number format; `:94` lists what is requested. `cmd/gh-asana-sync/inspect.go:20` prints this type as JSON.
 - `internal/asana/project.go:53`: a task lists its dependencies, not its dependents.
