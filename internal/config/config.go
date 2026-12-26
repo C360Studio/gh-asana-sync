@@ -131,20 +131,45 @@ func parse(data []byte) (*Config, []string) {
 // versionProblem reads the version without decoding anything else: a file for
 // another version should fail for that reason, not for its other settings.
 func versionProblem(root *yaml.Node) string {
-	for i := 0; i < len(root.Content); i += 2 {
-		if root.Content[i].Value != "version" {
-			continue
-		}
-		v := resolve(root.Content[i+1])
-		if isNull(v) {
-			break
-		}
-		if v.ShortTag() != "!!int" || v.Value != "1" {
-			return fmt.Sprintf("version: must be the number 1, got %s %q", strings.TrimPrefix(v.ShortTag(), "!!"), v.Value)
-		}
-		return ""
+	v := lookup(root, "version", map[*yaml.Node]bool{})
+	if v == nil || isNull(v) {
+		return "version: is required"
 	}
-	return "version: is required"
+	if v.ShortTag() != "!!int" || v.Value != "1" {
+		return fmt.Sprintf("version: must be the number 1, got %s %q", strings.TrimPrefix(v.ShortTag(), "!!"), v.Value)
+	}
+	return ""
+}
+
+// lookup finds the value the YAML library would decode for key: a key in the
+// mapping itself, else one merged in with <<, where the first of a list wins.
+// seen stops an anchor that merges itself, which only decoding rejects.
+func lookup(n *yaml.Node, key string, seen map[*yaml.Node]bool) *yaml.Node {
+	n = resolve(n)
+	if seen[n] {
+		return nil
+	}
+	seen[n] = true
+	if n.Kind == yaml.SequenceNode {
+		for _, item := range n.Content {
+			if v := lookup(item, key, seen); v != nil {
+				return v
+			}
+		}
+		return nil
+	}
+	var merged *yaml.Node
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if isMerge(n.Content[i]) {
+			merged = n.Content[i+1]
+		} else if k := resolve(n.Content[i]); k.Kind == yaml.ScalarNode && k.Value == key {
+			return resolve(n.Content[i+1])
+		}
+	}
+	if merged == nil {
+		return nil
+	}
+	return lookup(merged, key, seen)
 }
 
 // fillBlanks makes null entries visible to validation. The YAML library drops
@@ -152,14 +177,15 @@ func versionProblem(root *yaml.Node) string {
 // filter and shift later indexes. Blank list items, label names, labels and
 // GIDs become empty values; a blank setting name is returned as a problem.
 // Blank sections, lists and switches stay null, which means absent.
-// key is the setting that holds n.
+// Alias keys become plain keys, or the library would miss that they repeat one.
+// key is the setting that holds n; what << merges in belongs to the same one.
 func fillBlanks(n *yaml.Node, key string) []string {
 	var problems []string
 	for i, child := range n.Content {
 		isValue := n.Kind == yaml.MappingNode && i%2 == 1
 		childKey := key
-		if isValue {
-			childKey = resolve(n.Content[i-1]).Value
+		if isValue && !isMerge(n.Content[i-1]) {
+			childKey = n.Content[i-1].Value
 		}
 		if isNull(resolve(child)) {
 			switch {
@@ -167,9 +193,13 @@ func fillBlanks(n *yaml.Node, key string) []string {
 				problems = append(problems, fmt.Sprintf("line %d: setting name must not be blank", child.Line))
 			case n.Kind == yaml.SequenceNode && key == "label_fields":
 				n.Content[i] = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Line: child.Line}
-			case !isValue || key == "labels" || strings.HasSuffix(childKey, "_gid") || childKey == "in_progress_label":
+			case !isValue || strings.HasSuffix(childKey, "_gid") || childKey == "in_progress_label":
 				n.Content[i] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Line: child.Line}
 			}
+			continue
+		}
+		if k := resolve(child); n.Kind == yaml.MappingNode && !isValue && k != child && k.Kind == yaml.ScalarNode {
+			n.Content[i] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: k.Value, Line: child.Line}
 			continue
 		}
 		problems = append(problems, fillBlanks(child, childKey)...)
@@ -185,6 +215,9 @@ func resolve(n *yaml.Node) *yaml.Node {
 	}
 	return n
 }
+
+// isMerge reports a << key. An alias to one is an ordinary key to the library.
+func isMerge(n *yaml.Node) bool { return n.Kind == yaml.ScalarNode && n.ShortTag() == "!!merge" }
 
 func isNull(n *yaml.Node) bool { return n.Kind == yaml.ScalarNode && n.ShortTag() == "!!null" }
 

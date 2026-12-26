@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"go.yaml.in/yaml/v3"
 )
 
 const minimal = `version: 1
@@ -127,6 +129,124 @@ func TestStrictLoading(t *testing.T) {
 	})
 }
 
+// spec: config / Strict version 1 config loading
+func TestVersionThroughAliasOrMerge(t *testing.T) {
+	const (
+		rest  = "asana: {workspace_gid: 1, project_gid: 2}\nmappings: {correlation_field_gid: 3}\n"
+		alias = "filters: {issues: {include_labels: [&v version]}}\n*v : "
+		got2  = `version: must be the number 1, got int "2"`
+		none  = "version: is required"
+	)
+	for _, tc := range []struct {
+		name, src string
+		want      []string
+	}{
+		{"alias key", alias + "1\n" + rest, nil},
+		{"alias key, version 2", alias + "2\n" + rest, []string{got2}},
+		{"merge", "<<: {version: 1}\n" + rest, nil},
+		{"merge, version 2", "<<: {version: 2}\n" + rest, []string{got2}},
+		{"merge list", "<<: [{version: 1}]\n" + rest, nil},
+		{"merge list, version 2", "<<: [{version: 2}]\n" + rest, []string{got2}},
+		{"first in merge list wins", "<<: [{version: 1}, {version: 2}]\n" + rest, nil},
+		{"first in merge list wins, version 2", "<<: [{version: 2}, {version: 1}]\n" + rest, []string{got2}},
+		{"nested merge", "<<: {<<: {version: 1}}\n" + rest, nil},
+		{"alias key in merge", "filters: {issues: {include_labels: [&v version]}}\n<<: {*v : 1}\n" + rest, nil},
+		{"alias value", "asana: {workspace_gid: &one 1, project_gid: 2}\nversion: *one\nmappings: {correlation_field_gid: 3}\n", nil},
+		{"explicit overrides merge", "<<: {version: 2}\nversion: 1\n" + rest, nil},
+		{"explicit overrides merge, version 2", "version: 2\n<<: {version: 1}\n" + rest, []string{got2}},
+		{"explicit blank overrides merge", "version:\n<<: {version: 1}\n" + rest, []string{none}},
+		{"merged version hides duplicate keys", "<<: {version: 2, a: 1, a: 2}\nb: 1\nb: 2\n", []string{got2}},
+		{"merge without version", "<<: {filters: {}}\n" + rest, []string{none}},
+		{"quoted << is not a merge", "'<<': {version: 1}\n" + rest, []string{none}},
+		{"anchor merging itself", "&r\n<<: *r\n" + rest, []string{none}},
+		{"version twice, once by alias", alias + "1\nversion: 1\n" + rest, []string{"line 3: field version already set in type config.Config"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) { check(t, tc.src, tc.want...) })
+	}
+}
+
+// Moving a mapping's settings behind << does not change what the file means, so
+// each mapping, rewritten in each way, must load or fail as the plain file does.
+//
+// spec: config / Strict version 1 config loading
+// spec: config / Required and complete GIDs
+// spec: config / Unambiguous labels
+func TestMergeDoesNotChangeResult(t *testing.T) {
+	node := func(kind yaml.Kind, tag, value string, content ...*yaml.Node) *yaml.Node {
+		return &yaml.Node{Kind: kind, Tag: tag, Value: value, Content: content}
+	}
+	mapping := func(content ...*yaml.Node) *yaml.Node { return node(yaml.MappingNode, "!!map", "", content...) }
+	mergeKey := func() *yaml.Node { return node(yaml.ScalarNode, "!!merge", "<<") }
+	rewrites := map[string]func(c []*yaml.Node) []*yaml.Node{
+		"all merged":     func(c []*yaml.Node) []*yaml.Node { return []*yaml.Node{mergeKey(), mapping(c...)} },
+		"first explicit": func(c []*yaml.Node) []*yaml.Node { return append(c[:2:2], mergeKey(), mapping(c[2:]...)) },
+		"merge list": func(c []*yaml.Node) []*yaml.Node {
+			return []*yaml.Node{mergeKey(), node(yaml.SequenceNode, "!!seq", "", mapping(c[:2]...), mapping(c[2:]...))}
+		},
+		"overridden": func(c []*yaml.Node) []*yaml.Node {
+			return append(c[:len(c):len(c)], mergeKey(), mapping(c[0], node(yaml.ScalarNode, "!!str", "other")))
+		},
+	}
+	var mappings func(n *yaml.Node) []*yaml.Node
+	mappings = func(n *yaml.Node) []*yaml.Node {
+		var found []*yaml.Node
+		if n.Kind == yaml.MappingNode {
+			found = append(found, n)
+		}
+		for _, c := range n.Content {
+			found = append(found, mappings(c)...)
+		}
+		return found
+	}
+
+	for name, src := range map[string]string{
+		"valid":            full,
+		"version 2":        strings.Replace(full, "version: 1", "version: 2", 1),
+		"blank version":    strings.Replace(full, "version: 1", "version:", 1),
+		"blank GIDs":       strings.NewReplacer("gid: 34", "gid:", "gid: 43", "gid:", "gid: 22", "gid: ~").Replace(full),
+		"blank label":      strings.Replace(full, "label: doing", "label:", 1),
+		"blank list items": strings.Replace(full, "[bug, feature]", "[~, wontfix]", 1),
+		"blank label key":  strings.Replace(full, "{P1: 52,", "{~: 52,", 1),
+		"blank option":     strings.Replace(full, "{P1: 52,", "{P1: ,", 1),
+		"repeated label":   strings.Replace(full, "{P1: 52,", "{p2: 52,", 1),
+	} {
+		wantConfig, wantProblems := parse([]byte(src))
+		if (name == "valid") != (len(wantProblems) == 0) {
+			t.Fatalf("%s: plain file gives problems %q", name, wantProblems)
+		}
+		if strings.Contains(strings.Join(wantProblems, "\n"), "line ") {
+			t.Fatalf("%s: rewriting moves lines, so the fixture must fail a rule, not decoding: %q", name, wantProblems)
+		}
+		for rewriteName, rewrite := range rewrites {
+			for i := 0; ; i++ {
+				var doc yaml.Node
+				if err := yaml.Unmarshal([]byte(src), &doc); err != nil {
+					t.Fatal(err)
+				}
+				all := mappings(&doc)
+				if i == len(all) {
+					if i != 9 {
+						t.Fatalf("%s: rewrote %d mappings, want the fixture's 9", name, i)
+					}
+					break
+				}
+				all[i].Content = rewrite(all[i].Content)
+				out, err := yaml.Marshal(&doc)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(string(out), "<<:") {
+					t.Fatalf("no merge in rewritten file:\n%s", out)
+				}
+				gotConfig, gotProblems := parse(out)
+				if !reflect.DeepEqual(gotProblems, wantProblems) || !reflect.DeepEqual(gotConfig, wantConfig) {
+					t.Errorf("%s, %s, mapping %d: problems = %q, want %q\n%s", name, rewriteName, i, gotProblems, wantProblems, out)
+				}
+			}
+		}
+	}
+}
+
 // spec: config / Required and complete GIDs
 func TestGIDs(t *testing.T) {
 	// Removing or spoiling one line of a complete config must report exactly that setting.
@@ -232,6 +352,14 @@ func TestLabels(t *testing.T) {
 			[]string{`mappings.label_fields[0].labels[""]: label must not be blank`}},
 		{"null and empty label", labels + "    - {custom_field_gid: 51, labels: {~: 5, '': 6}}\n",
 			[]string{`line 6: mapping key "" already defined at line 6`}},
+		{"label repeated by alias", labels + "    - {custom_field_gid: 51, labels: {&p P1: 5, *p : 6}}\n",
+			[]string{`line 6: mapping key "P1" already defined at line 6`}},
+		{"aliased label, once", labels + "    - {custom_field_gid: 51, labels: {&p P1: 5}}\n    - {custom_field_gid: 61, labels: {*p : 6}}\n", nil},
+		{"null label by alias key", minimal + "filters: {issues: {exclude_labels: [&i include_labels], *i : [~]}}\n",
+			[]string{"filters.issues.include_labels[0]: must not be blank"}},
+		{"label overriding a merged one", labels + "    - {custom_field_gid: 51, labels: {<<: {P1: 5}, P1: 6}}\n", nil},
+		{"merged label in other case", labels + "    - {custom_field_gid: 51, labels: {<<: {P1: 5}, p1: 6}}\n",
+			[]string{`mappings.label_fields[0].labels["p1"]: repeats another label; labels ignore case`}},
 		{"blank mapped label", labels + "    - {custom_field_gid: 51, labels: {' ': 52}}\n",
 			[]string{`mappings.label_fields[0].labels[" "]: label must not be blank`}},
 		{"same label in two fields", labels + "    - {custom_field_gid: 51, labels: {P1: 52}}\n    - {custom_field_gid: 61, labels: {p1: 62}}\n", nil},

@@ -9,4 +9,5 @@
 - [x] 5.1. Review round 1: report blank list items, keys, labels and GIDs. Premise: the YAML library drops nulls before validation. Check: `TestLabels`, `TestGIDs`, `TestStrictLoading`.
 - [x] 5.2. Review round 1: one Unicode case comparison for both label rules. Check: the Greek sigma cases in `TestLabels`.
 - [x] 5.3. Review round 1: read the version before anything else is decoded. Check: the "hides" cases in `TestStrictLoading`.
+- [x] 5.4. Review round 2: follow alias keys, merges and explicit overrides wherever raw YAML nodes are read. Check: `TestVersionThroughAliasOrMerge`, `TestMergeDoesNotChangeResult`, the alias and merge cases in `TestLabels`.
 - [ ] 6. Archive this change after the approving review record. Check: `ateam state spec-check` passes.
