@@ -19,7 +19,7 @@ const (
 	projectBody  = `{"data":{"gid":"2","name":"Road \"map\"","workspace":{"gid":"1","name":"Acme"}}}`
 	sectionsBody = `{"data":[{"gid":"3","name":"Next\nversion: 2"},{"gid":"4","name":"Done\u2028version: 2"}],"next_page":null}`
 	fieldsBody   = `{"data":[
-		{"custom_field":{"gid":"5","name":"GitHub <ID>","resource_subtype":"text\u2028"}},
+		{"custom_field":{"gid":"5","name":"GitHub <ID>","format":"none","resource_subtype":"text\u2028"}},
 		{"custom_field":{"gid":"6","name":"Status","resource_subtype":"enum","enum_options":[
 			{"gid":"7","name":"Open","enabled":true},{"gid":"8","name":"Old","enabled":false}]}}],"next_page":null}`
 	emptyBody = `{"data":[],"next_page":null}`

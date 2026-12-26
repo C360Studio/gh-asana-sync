@@ -24,6 +24,7 @@ type Project struct {
 type CustomField struct {
 	Ref
 	Type        string       `json:"type"`
+	Format      string       `json:"-"`            // of a number field, such as percentage or none
 	EnumOptions []EnumOption `json:"enum_options"` // never nil
 }
 
@@ -88,13 +89,15 @@ func (c *Client) CustomFields(ctx context.Context, projectGID string) ([]CustomF
 		CustomField struct {
 			CustomField
 			ResourceSubtype string `json:"resource_subtype"`
+			Format          string `json:"format"`
 		} `json:"custom_field"`
 	}
 	return list(ctx, c, "/projects/"+projectGID+"/custom_field_settings",
-		"custom_field.name,custom_field.resource_subtype,custom_field.enum_options.name,custom_field.enum_options.enabled",
+		"custom_field.name,custom_field.resource_subtype,custom_field.format,custom_field.enum_options.name,custom_field.enum_options.enabled",
 		func(s setting) (CustomField, bool) {
 			f := s.CustomField.CustomField
 			f.Type = s.CustomField.ResourceSubtype
+			f.Format = s.CustomField.Format
 			if f.EnumOptions == nil {
 				f.EnumOptions = []EnumOption{}
 			}

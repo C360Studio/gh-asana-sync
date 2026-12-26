@@ -266,12 +266,13 @@ func page(offset string, items ...string) answer {
 }
 
 // spec: asana-client / Complete project snapshot
+// spec: asana-client / Number field format
 func TestSnapshot(t *testing.T) {
 	half := 0.5
 	f := newFake(t,
 		page("s+2", `{"gid":"10","name":"Backlog"}`), page("", `{"gid":"11","name":"Done"}`),
 		page("f2", `{"custom_field":{"gid":"20","name":"Status","type":"old","resource_subtype":"enum","enum_options":[{"gid":"21","name":"Open","enabled":true},{"gid":"22","name":"Old","enabled":false}]}}`),
-		page("", `{"custom_field":{"gid":"23","name":"URL","resource_subtype":"text"}}`),
+		page("", `{"custom_field":{"gid":"23","name":"Done","resource_subtype":"number","format":"percentage"}}`),
 		page("t2", `{"gid":"30","name":"A","notes":"n","completed":true,"due_on":"2026-12-31","resource_subtype":"milestone",
 			"dependencies":[{"gid":"31"},{"gid":"32"}],
 			"memberships":[{"project":{"gid":"1"},"section":{"gid":"11"}},{"project":{"gid":"2"},"section":{"gid":"99"}}],
@@ -291,8 +292,8 @@ func TestSnapshot(t *testing.T) {
 	want := &Snapshot{
 		Sections: []Ref{{"10", "Backlog"}, {"11", "Done"}},
 		CustomFields: []CustomField{
-			{Ref{"20", "Status"}, "enum", []EnumOption{{Ref{"21", "Open"}, true}, {Ref{"22", "Old"}, false}}},
-			{Ref{"23", "URL"}, "text", []EnumOption{}},
+			{Ref{"20", "Status"}, "enum", "", []EnumOption{{Ref{"21", "Open"}, true}, {Ref{"22", "Old"}, false}}},
+			{Ref{"23", "Done"}, "number", "percentage", []EnumOption{}},
 		},
 		Tasks: []Task{
 			{
@@ -312,7 +313,7 @@ func TestSnapshot(t *testing.T) {
 
 	// The fields asked for are part of the contract: Asana leaves out the rest.
 	const (
-		fieldOpts = "custom_field.name%2Ccustom_field.resource_subtype%2Ccustom_field.enum_options.name%2Ccustom_field.enum_options.enabled"
+		fieldOpts = "custom_field.name%2Ccustom_field.resource_subtype%2Ccustom_field.format%2Ccustom_field.enum_options.name%2Ccustom_field.enum_options.enabled"
 		taskOpts  = "name%2Cnotes%2Ccompleted%2Cdue_on%2Cresource_subtype%2Cdependencies%2Cmemberships.project%2Cmemberships.section" +
 			"%2Ccustom_fields.text_value%2Ccustom_fields.number_value%2Ccustom_fields.enum_value%2Ccustom_fields.multi_enum_values"
 	)

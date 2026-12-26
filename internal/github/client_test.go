@@ -61,7 +61,7 @@ func fakeGitHub(t *testing.T, replies map[string]string) *Client {
 
 func snapshotReplies() map[string]string {
 	return map[string]string{
-		"/repos/octocat/hello-world": `{"full_name":"octocat/Hello-World"}`,
+		"/repos/octocat/hello-world": `{"id":42,"full_name":"octocat/Hello-World"}`,
 		"/repos/octocat/Hello-World/issues": `[
 			{"number":1,"title":"One","html_url":"u1","state":"closed","labels":[{"name":"Bug"},{"name":"p1"}],"milestone":{"number":7}},
 			{"number":2,"title":"PR","state":"open","pull_request":{"url":"x"}}]`,
@@ -76,6 +76,7 @@ func snapshotReplies() map[string]string {
 
 // spec: github / Complete repository snapshot
 // spec: github / Normalized GitHub state
+// spec: github / Permanent repository ID
 func TestState(t *testing.T) {
 	c := fakeGitHub(t, snapshotReplies())
 	c.BaseURL += "/" // as someone may well type it
@@ -84,7 +85,7 @@ func TestState(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := &RepoState{
-		Repo: "octocat/Hello-World",
+		RepoID: 42, Repo: "octocat/Hello-World",
 		Issues: []Issue{
 			{Number: 1, Title: "One", URL: "u1", Closed: true, Labels: []string{"Bug", "p1"}, Milestone: 7},
 			{Number: 4, Title: "Four", URL: "u4"},
@@ -120,7 +121,7 @@ func TestStateIsAllOrNothing(t *testing.T) {
 	}
 	const base = "/repos/octocat/Hello-World"
 	for path, reply := range map[string]string{
-		"/repos/octocat/hello-world": `{"full_name":"octocat/Hello-World"}junk`,
+		"/repos/octocat/hello-world": `{"id":42,"full_name":"octocat/Hello-World"}junk`,
 		base + "/issues":             `[{"number":1},{"title":"no number","pull_request":{}}]`,
 		base + "/issues?page=2":      `[{"number":1,"milestone":{"title":"no number"}}]`,
 		base + "/milestones?page=2":  `[{"number":-1}]`,
@@ -135,23 +136,25 @@ func TestStateIsAllOrNothing(t *testing.T) {
 			}
 		})
 	}
-	t.Run("reply without a name", func(t *testing.T) {
-		got, err := fakeGitHub(t, map[string]string{"/repos/o/r": `{}`}).State(context.Background(), "o/r")
-		if err == nil || got != nil {
-			t.Errorf("got %+v, %v; want only an error", got, err)
-		}
-	})
+	for _, reply := range []string{`{"id":42}`, `{"full_name":"o/r"}`} {
+		t.Run("repository "+reply, func(t *testing.T) {
+			got, err := fakeGitHub(t, map[string]string{"/repos/o/r": reply}).State(context.Background(), "o/r")
+			if err == nil || got != nil {
+				t.Errorf("got %+v, %v; want only an error", got, err)
+			}
+		})
+	}
 }
 
 // spec: github / Complete repository snapshot
 func TestStateEmptyRepository(t *testing.T) {
 	got, err := fakeGitHub(t, map[string]string{
-		"/repos/o/r":            `{"full_name":"o/r"}`,
+		"/repos/o/r":            `{"id":42,"full_name":"o/r"}`,
 		"/repos/o/r/issues":     `[]`,
 		"/repos/o/r/milestones": ` [ ] `,
 		"/repos/o/r/releases":   `[{"tag_name":"","draft":true}]`, // a draft may lack a tag
 	}).State(context.Background(), "o/r")
-	if want := (&RepoState{Repo: "o/r"}); err != nil || !reflect.DeepEqual(got, want) {
+	if want := (&RepoState{RepoID: 42, Repo: "o/r"}); err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, %v; want %+v", got, err, want)
 	}
 }
@@ -178,7 +181,7 @@ func TestNextPageLink(t *testing.T) {
 				pages, ok := rows[strings.TrimPrefix(r.URL.Path, "/repos/o/r/")]
 				switch {
 				case !ok:
-					fmt.Fprint(w, `{"full_name":"o/r"}`)
+					fmt.Fprint(w, `{"id":42,"full_name":"o/r"}`)
 				case r.URL.Query().Get("page") == "":
 					for _, l := range links {
 						w.Header().Add("Link", l)
@@ -194,7 +197,7 @@ func TestNextPageLink(t *testing.T) {
 			defer srv.Close()
 			got, err := (&Client{BaseURL: srv.URL}).State(context.Background(), "o/r")
 			want := &RepoState{
-				Repo:       "o/r",
+				RepoID: 42, Repo: "o/r",
 				Issues:     []Issue{{Number: 1}, {Number: 2}},
 				Milestones: []Milestone{{Number: 1}, {Number: 2}},
 				Releases:   []Release{{Tag: "1"}, {Tag: "2"}},
@@ -250,13 +253,13 @@ func TestTokenStaysOnHost(t *testing.T) {
 	var reached atomic.Int32
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		reached.Add(1)
-		fmt.Fprint(w, `{"full_name":"o/r"}`)
+		fmt.Fprint(w, `{"id":42,"full_name":"o/r"}`)
 	}))
 	defer other.Close()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/o/linked":
-			fmt.Fprint(w, `{"full_name":"o/linked"}`)
+			fmt.Fprint(w, `{"id":42,"full_name":"o/linked"}`)
 		case "/repos/o/linked/issues":
 			w.Header().Set("Link", `<`+other.URL+`/x>; rel="next"`)
 			fmt.Fprint(w, `[]`)
@@ -288,7 +291,7 @@ func TestRenamedRepository(t *testing.T) {
 		case "/repos/o/old":
 			http.Redirect(w, r, "/repositories/1", http.StatusMovedPermanently)
 		case "/repositories/1":
-			fmt.Fprint(w, `{"full_name":"o/new"}`)
+			fmt.Fprint(w, `{"id":42,"full_name":"o/new"}`)
 		case "/repos/o/new/issues", "/repos/o/new/milestones", "/repos/o/new/releases":
 			fmt.Fprint(w, `[]`)
 		default:

@@ -9,6 +9,7 @@ import (
 
 // RepoState is everything the sync needs to know about one repository.
 type RepoState struct {
+	RepoID     int64  // stays the same when the repository is renamed or moved
 	Repo       string // full name, spelled as GitHub spells it
 	Milestones []Milestone
 	Issues     []Issue // no pull requests
@@ -49,7 +50,18 @@ type Release struct {
 // told from others; it must pass before normalize.
 
 type apiRepo struct {
+	ID       int64  `json:"id"`
 	FullName string `json:"full_name"`
+}
+
+func (r apiRepo) check() error {
+	if r.FullName == "" {
+		return errors.New("the repository has no name")
+	}
+	if r.ID <= 0 {
+		return errors.New("the repository has no ID")
+	}
+	return nil
 }
 
 type apiMilestone struct {
