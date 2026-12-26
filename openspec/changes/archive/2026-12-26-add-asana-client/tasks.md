@@ -10,4 +10,4 @@
 - [x] 5.2. Review round 1: reject successful answers without data or with a missing or malformed GID. Check: `TestSnapshotRejectsBadGIDs`, `TestInspectRejectsDamagedAnswers`, the create and update cases in `TestRetries`.
 - [x] 5.3. Review round 1: reject a next page with a missing or repeated offset. Check: `TestSnapshotRejectsPagesThatRepeat`.
 - [x] 5.4. Review round 1: take the token out of every client error. Check: `TestErrorHidesToken`, `TestInspectHidesEchoedToken`.
-- [ ] 6. Archive this change after the approving review record. Check: `ateam state spec-check` passes.
+- [x] 6. Archive this change after the approving review record. Check: `ateam state spec-check` passes.
