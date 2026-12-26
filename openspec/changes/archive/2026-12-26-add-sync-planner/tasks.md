@@ -10,5 +10,5 @@
 - [x] 4.3. Review round 1: a section for issues without a milestone. Premise: `planIssues` leaves `home` empty; decision 11. Check: placement and an empty second plan, for full and event runs, moves and creates.
 - [x] 4.4. Review round 1: count links at both ends and warn. Premise: `planLinks` counts only the gate's dependencies; decision 12. Check: 29 and 30 links, reassignment to another gate, a gate with links both ways; the test model and `FuzzPlan` count both ends.
 - [x] 4.5. Review round 1: reject two settings for one field. Premise: `checkFields` looks at each setting alone; decision 13. Check: each pair of settings, on new and existing tasks, and shared `multi_enum` entries.
-- [ ] 5. Mutation results on the pull request; `task verify` and `Required` green.
-- [ ] 6. Archive this change after the approving review record. Check: `ateam state spec-check` passes.
+- [x] 5. Mutation results on the pull request; `task verify` and `Required` green.
+- [x] 6. Archive this change after the approving review record. Check: `ateam state spec-check` passes.
