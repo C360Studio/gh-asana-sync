@@ -260,7 +260,10 @@ func TestStopsWaiting(t *testing.T) {
 	arrived := make(chan struct{}, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		arrived <- struct{}{}
-		<-r.Context().Done()
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second): // fail the test instead of hanging it
+		}
 	}))
 	defer srv.Close()
 	c := &Client{BaseURL: srv.URL}
