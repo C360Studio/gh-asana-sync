@@ -1,6 +1,6 @@
 # Tasks
 
-- [ ] 0. Owner approves the proposal and design again, with decisions 11 to 13 added. Hold: OPEN-Q proposal awaits owner approval
+- [x] 0. Owner approves the proposal and design, with decisions 11 to 13 added in review round 1.
 - [x] 1. `internal/github`: carry the repository ID in `RepoState` and `EventEnvelope`. Premise: `github.go:51-53`, `client.go:47,67`, `event.go:54`; design decision 2. Check: the ID from a payload and from the API; a missing ID is an error in both.
 - [x] 2. `internal/asana`: read a number field's format, and give `TaskFields` JSON names. Premise: `project.go:24,94`, `write.go:10-20`; decision 3. Check: the format is read; `inspect --json` output is unchanged.
 - [x] 3. `internal/sync/types.go` and `planner.go`. Premise: no `internal/sync` at `f727b2e`; decisions 1 and 4 to 10. Check: table tests for each scenario in `specs/planner/spec.md`, and the exact JSON of one plan.
