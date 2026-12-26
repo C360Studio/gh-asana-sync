@@ -1,0 +1,10 @@
+version: '3'
+
+tasks:
+  verify:
+    desc: Run every check a pull request must pass
+    cmds:
+      # Issue #1 adds go vet and go test -race here, once go.mod exists.
+      - ateam state spec-check
+      - ateam test-spec
+      - ateam doctor --check
