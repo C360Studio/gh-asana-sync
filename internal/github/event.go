@@ -63,12 +63,13 @@ func ParseEvent(name string, payload []byte) (env EventEnvelope, handled bool, e
 			return fail(err)
 		}
 	}
-	milestone := p.Milestone
+	var milestone *apiMilestone
 	switch name {
 	case "milestone":
-		if milestone == nil {
+		if p.Milestone == nil {
 			return fail(errors.New("payload has no milestone"))
 		}
+		milestone = p.Milestone
 	case "issues":
 		if p.Issue == nil {
 			return fail(errors.New("payload has no issue"))
@@ -88,6 +89,9 @@ func ParseEvent(name string, payload []byte) (env EventEnvelope, handled bool, e
 	case "release":
 		if p.Release == nil {
 			return fail(errors.New("payload has no release"))
+		}
+		if p.Release.Draft {
+			return fail(errors.New("payload says the release is still a draft"))
 		}
 		if err := p.Release.check(); err != nil {
 			return fail(err)

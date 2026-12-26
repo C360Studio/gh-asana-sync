@@ -126,7 +126,8 @@ type apiRelease struct {
 	Prerelease bool   `json:"prerelease"`
 }
 
-// A draft may not have its tag yet, and is never used.
+// A draft may not have its tag yet. It passes so that a list holding one can be
+// read; whoever calls check must not use a draft.
 func (r apiRelease) check() error {
 	if r.TagName == "" && !r.Draft {
 		return errors.New("a release has no tag")

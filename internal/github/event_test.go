@@ -107,6 +107,8 @@ func TestParseEventDamaged(t *testing.T) {
 		{"milestone without number", "milestone", `{"action":"closed","milestone":{},` + repo + `}`, "milestone has no number"},
 		{"no release", "release", `{"action":"published",` + repo + `}`, "no release"},
 		{"release without tag", "release", `{"action":"published","release":{},` + repo + `}`, "release has no tag"},
+		{"untagged draft", "release", `{"action":"published","release":{"draft":true},` + repo + `}`, "still a draft"},
+		{"tagged draft", "release", `{"action":"published","release":{"tag_name":"v1","draft":true},` + repo + `}`, "still a draft"},
 		{"no repository", "issues", `{"action":"opened","issue":{"number":1}}`, "no repository name"},
 	}
 	for _, tt := range tests {
@@ -119,6 +121,23 @@ func TestParseEventDamaged(t *testing.T) {
 				t.Errorf("got %+v, %v with the error", env, handled)
 			}
 		})
+	}
+}
+
+// An event sets only its own kind of item, whatever else the payload holds.
+//
+// spec: github / Webhook event parsing
+func TestParseEventSetsOnlyItsKind(t *testing.T) {
+	const payload = `,"repository":{"full_name":"o/r"},"milestone":{"number":7},"issue":{"number":1},"release":{"tag_name":"v1"}}`
+	for name, want := range map[string]EventEnvelope{
+		"milestone": {Name: "milestone", Action: "edited", Repo: "o/r", Milestone: &Milestone{Number: 7}},
+		"issues":    {Name: "issues", Action: "edited", Repo: "o/r", Issue: &Issue{Number: 1}},
+		"release":   {Name: "release", Action: "published", Repo: "o/r", Release: &Release{Tag: "v1"}},
+	} {
+		got, handled, err := ParseEvent(name, []byte(`{"action":"`+want.Action+`"`+payload))
+		if err != nil || !handled || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %+v, %v, %v; want %+v", name, got, handled, err, want)
+		}
 	}
 }
 
