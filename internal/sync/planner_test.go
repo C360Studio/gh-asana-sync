@@ -65,20 +65,34 @@ func open(n, milestone int, labels ...string) github.Issue {
 
 func mustPlan(t *testing.T, cfg *config.Config, state *github.RepoState, complete bool, snap *asana.Snapshot) []Mutation {
 	t.Helper()
-	plan, err := Plan(cfg, state, complete, snap)
+	plan, _, err := Plan(cfg, state, complete, snap)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return plan
 }
 
-// sync plans, applies the plan and requires that nothing is left to do.
+func warnings(t *testing.T, cfg *config.Config, state *github.RepoState, complete bool, snap *asana.Snapshot) []string {
+	t.Helper()
+	_, w, err := Plan(cfg, state, complete, snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return w
+}
+
+// sync plans, applies the plan and requires that nothing is left to do and that
+// the next run repeats the warnings.
 func sync(t *testing.T, cfg *config.Config, state *github.RepoState, complete bool, snap *asana.Snapshot) (*asana.Snapshot, []Mutation) {
 	t.Helper()
 	plan := mustPlan(t, cfg, state, complete, snap)
 	after := apply(t, snap, plan)
 	if again := mustPlan(t, cfg, state, complete, after); len(again) > 0 {
 		t.Fatalf("second plan is not empty: %s\nfirst: %s", dump(again), dump(plan))
+	}
+	// A task the first run created is named by its GID in the next.
+	if a, b := warnings(t, cfg, state, complete, snap), warnings(t, cfg, state, complete, after); len(a) != len(b) {
+		t.Fatalf("warnings changed from %q to %q", a, b)
 	}
 	return after, plan
 }
@@ -199,14 +213,30 @@ func apply(t *testing.T, before *asana.Snapshot, plan []Mutation) *asana.Snapsho
 				}
 				g.DependencyGIDs = append(g.DependencyGIDs, task(d).GID)
 			}
-			if len(g.DependencyGIDs) > 30 {
-				t.Fatalf("%s has %d dependencies", m.ID, len(g.DependencyGIDs))
+			for _, end := range append([]string{m.ID}, m.Dependencies...) {
+				if n := links(s, resolve(end)); n > 30 {
+					t.Fatalf("%s has %d links", end, n)
+				}
 			}
 		default:
 			t.Fatalf("unknown operation %q", m.Op)
 		}
 	}
 	return s
+}
+
+// links counts a task's dependencies and its dependents in the project.
+func links(s *asana.Snapshot, gid string) int {
+	n := 0
+	for _, t := range s.Tasks {
+		if t.GID == gid {
+			n += len(t.DependencyGIDs)
+		}
+		if slices.Contains(t.DependencyGIDs, gid) {
+			n++
+		}
+	}
+	return n
 }
 
 func set[T any](field *T, v *T) {
@@ -310,13 +340,8 @@ func TestPlanIdentity(t *testing.T) {
 			t.Errorf("plan = %s; want the task with the lowest GID updated", dump(plan))
 		}
 	})
-	t.Run("key field named twice", func(t *testing.T) {
-		cfg := testConfig()
-		cfg.Mappings.GHURLFieldGID = ptr("1")
-		sync(t, cfg, state, true, emptyProject())
-	})
 	t.Run("no repository ID", func(t *testing.T) {
-		if plan, err := Plan(testConfig(), &github.RepoState{Repo: "o/app"}, true, emptyProject()); err == nil || plan != nil {
+		if plan, _, err := Plan(testConfig(), &github.RepoState{Repo: "o/app"}, true, emptyProject()); err == nil || plan != nil {
 			t.Errorf("got %v, %v; want an error", plan, err)
 		}
 	})
@@ -766,6 +791,177 @@ func TestPlanIgnoresMalformedKeys(t *testing.T) {
 	}
 }
 
+// external returns n GIDs of tasks outside the project.
+func external(n int) []string {
+	var out []string
+	for i := range n {
+		out = append(out, fmt.Sprint(70000+i))
+	}
+	return out
+}
+
+// spec: planner / Links at both ends
+func TestPlanLinksAtBothEnds(t *testing.T) {
+	two := append(v1(), github.Milestone{Number: 2, Title: "v2"})
+	blocks := func(t *testing.T, s *asana.Snapshot, milestone, issue int) bool {
+		return slices.Contains(find(t, s, fmt.Sprint("milestone:", milestone)).DependencyGIDs, find(t, s, fmt.Sprint("issue:", issue)).GID)
+	}
+	check := func(t *testing.T, snap *asana.Snapshot, state *github.RepoState, complete bool, warn string) *asana.Snapshot {
+		t.Helper()
+		after, _ := sync(t, testConfig(), state, complete, snap)
+		w := warnings(t, testConfig(), state, complete, snap)
+		if warn == "" && len(w) > 0 || warn != "" && (len(w) != 1 || !strings.Contains(w[0], warn)) {
+			t.Errorf("warnings = %q, want one naming %q", w, warn)
+		}
+		return after
+	}
+	for _, complete := range []bool{true, false} {
+		for _, tt := range []struct {
+			name       string
+			own, other int // the issue task's dependencies, and project tasks that depend on it
+			linked     bool
+		}{
+			{"29 dependencies", 29, 0, true},
+			{"30 dependencies", 30, 0, false},
+			{"29 both ways", 20, 9, true},
+			{"30 both ways", 20, 10, false},
+			{"30 dependents", 0, 30, false},
+		} {
+			t.Run(fmt.Sprint(tt.name, ", complete ", complete), func(t *testing.T) {
+				snap, _ := sync(t, testConfig(), repo(two, open(5, 0)), true, emptyProject())
+				i := find(t, snap, "issue:5")
+				i.DependencyGIDs = external(tt.own)
+				gid := i.GID
+				for n := range tt.other {
+					snap.Tasks = append(snap.Tasks, asana.Task{GID: fmt.Sprint(5000 + n), DependencyGIDs: []string{gid}})
+				}
+				warn := ""
+				if !tt.linked {
+					warn = fmt.Sprintf("task %s \"Issue 5\" cannot block", gid)
+				}
+				after := check(t, snap, repo(two, open(5, 1)), complete, warn)
+				if blocks(t, after, 1, 5) != tt.linked {
+					t.Errorf("blocks the gate: %v", !tt.linked)
+				}
+				if sectionName(after, find(t, after, "issue:5").SectionGID) != "v1" {
+					t.Error("the task was not moved")
+				}
+
+				// With a link to one gate, moving to another frees what it needs.
+				if tt.linked {
+					after = check(t, after, repo(two, open(5, 2)), complete, "")
+					if blocks(t, after, 1, 5) || !blocks(t, after, 2, 5) {
+						t.Error("the link did not follow the issue")
+					}
+				}
+			})
+		}
+	}
+
+	t.Run("another issue takes the place", func(t *testing.T) {
+		var issues []github.Issue
+		for _, n := range upTo(1, 25) {
+			issues = append(issues, open(n, 0))
+		}
+		snap, _ := sync(t, testConfig(), repo(v1(), issues...), true, emptyProject())
+		find(t, snap, "issue:3").DependencyGIDs = external(30)
+		for i := range issues {
+			issues[i].Milestone = 1
+		}
+		after := check(t, snap, repo(v1(), issues...), true, `"Issue 3" cannot block`)
+		if got, _ := blocking(t, after); !slices.Equal(got, append([]int{1, 2}, upTo(4, 21)...)) {
+			t.Errorf("blocked by %v", got)
+		}
+	})
+	for _, tt := range []struct{ own, dependents, want int }{{5, 5, 20}, {6, 5, 19}, {10, 19, 1}, {10, 20, 0}, {0, 30, 0}} {
+		t.Run(fmt.Sprintf("gate with %d and %d links", tt.own, tt.dependents), func(t *testing.T) {
+			snap, _ := sync(t, testConfig(), repo(v1()), true, emptyProject())
+			g := find(t, snap, "milestone:1")
+			g.DependencyGIDs = external(tt.own)
+			gid := g.GID
+			for n := range tt.dependents {
+				snap.Tasks = append(snap.Tasks, asana.Task{GID: fmt.Sprint(5000 + n), DependencyGIDs: []string{gid}})
+			}
+			var issues []github.Issue
+			for _, n := range upTo(1, 25) {
+				issues = append(issues, open(n, 1))
+			}
+			warn := ""
+			if tt.want < 20 {
+				warn = "task " + gid + ` "[Gate] app: v1" is not blocked by all`
+			}
+			after := check(t, snap, repo(v1(), issues...), true, warn)
+			if got, _ := blocking(t, after); !slices.Equal(got, upTo(1, tt.want)) {
+				t.Errorf("blocked by %v, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+// spec: planner / Field settings are checked first
+func TestPlanSharedFields(t *testing.T) {
+	// Each setting that writes a field, with a field of the same type as another.
+	set := map[string]func(m *config.Mappings, gid string){
+		"mappings.correlation_field_gid":        func(m *config.Mappings, gid string) { m.CorrelationFieldGID = gid },
+		"mappings.repo_field":                   func(m *config.Mappings, gid string) { m.RepoField.CustomFieldGID = gid },
+		"mappings.milestone_progress_field_gid": func(m *config.Mappings, gid string) { m.MilestoneProgressFieldGID = &gid },
+		"mappings.gh_url_field_gid":             func(m *config.Mappings, gid string) { m.GHURLFieldGID = &gid },
+		"mappings.status_field":                 func(m *config.Mappings, gid string) { m.StatusField.CustomFieldGID = gid },
+		"mappings.label_fields[0]":              func(m *config.Mappings, gid string) { m.LabelFields[0].CustomFieldGID = gid },
+		"mappings.label_fields[1]":              func(m *config.Mappings, gid string) { m.LabelFields[1].CustomFieldGID = gid },
+	}
+	existing, _ := sync(t, testConfig(), repo(v1(), open(2, 1)), true, emptyProject())
+	for a := range set {
+		for b := range set {
+			if a >= b {
+				continue
+			}
+			for name, snap := range map[string]*asana.Snapshot{"new": emptyProject(), "existing": existing} {
+				t.Run(a+" and "+b+", "+name, func(t *testing.T) {
+					snap := clone(snap)
+					snap.CustomFields = append(snap.CustomFields, asana.CustomField{Ref: asana.Ref{GID: "8"}, Type: "enum"})
+					cfg := testConfig()
+					set[a](&cfg.Mappings, "8")
+					set[b](&cfg.Mappings, "8")
+					plan, _, err := Plan(cfg, repo(v1(), open(2, 1)), true, snap)
+					if err == nil || plan != nil {
+						t.Fatalf("got %s, %v; want only an error", dump(plan), err)
+					}
+					if !slices.ContainsFunc(strings.Split(err.Error(), "\n"), func(l string) bool {
+						return strings.Contains(l, "already used by") && strings.Contains(l, a) && strings.Contains(l, b)
+					}) {
+						t.Errorf("no problem names both: %v", err)
+					}
+				})
+			}
+		}
+	}
+
+	t.Run("status and labels on a multiple-choice field", func(t *testing.T) {
+		cfg := testConfig()
+		cfg.Mappings.StatusField.CustomFieldGID = "7"
+		if _, _, err := Plan(cfg, repo(v1()), true, emptyProject()); err == nil || !strings.Contains(err.Error(), "already used by mappings.status_field") {
+			t.Errorf("err = %v", err)
+		}
+	})
+	t.Run("labels sharing a multiple-choice field", func(t *testing.T) {
+		cfg := testConfig()
+		cfg.Mappings.LabelFields = []config.LabelField{
+			{CustomFieldGID: "7", Labels: map[string]string{"bug": "70"}},
+			{CustomFieldGID: "7", Labels: map[string]string{"defect": "70", "docs": "71"}},
+		}
+		snap := emptyProject()
+		for _, step := range []struct{ labels, want []string }{
+			{[]string{"bug"}, []string{"70"}}, {[]string{"bug", "docs"}, []string{"70", "71"}}, {[]string{"defect"}, []string{"70"}}, {nil, nil},
+		} {
+			snap, _ = sync(t, cfg, repo(v1(), open(2, 1, step.labels...)), true, snap)
+			if got := find(t, snap, "issue:2").CustomFields["7"].OptionGIDs; !slices.Equal(got, step.want) {
+				t.Errorf("labels %v give options %v, want %v", step.labels, got, step.want)
+			}
+		}
+	})
+}
+
 // spec: planner / Issues that leave
 func TestPlanIssueLeaves(t *testing.T) {
 	cfg := testConfig()
@@ -840,10 +1036,75 @@ func TestPlanIssueLeaves(t *testing.T) {
 			t.Errorf("issue is in %q", got)
 		}
 	})
-	t.Run("only milestone sections", func(t *testing.T) {
+	closedMilestone := append(v1(), github.Milestone{Number: 2, Title: "v2", Closed: true}) // never gets a gate
+	for _, tt := range []struct {
+		name     string
+		existing bool // the task is in v1's section
+		issue    github.Issue
+		complete bool
+		section  string
+	}{
+		{"moved, full sync", true, open(5, 0, "sync"), true, "No milestone"},
+		{"moved, event", true, open(5, 0, "sync"), false, "No milestone"},
+		{"moved, label lost too", true, open(5, 0), true, "No milestone"},
+		{"new, full sync", false, open(5, 0, "sync"), true, "No milestone"},
+		{"new, event", false, open(5, 0, "sync"), false, "No milestone"},
+		{"moved to a milestone without a gate, full sync", true, open(5, 2, "sync"), true, "No milestone"},
+		{"moved to a milestone the event lacks", true, open(5, 2, "sync"), false, "v1"},
+		{"new in a milestone without a gate", false, open(5, 2, "sync"), true, "No milestone"},
+		{"still in the milestone", true, open(5, 1, "sync"), true, "v1"},
+	} {
+		t.Run("only milestone sections: "+tt.name, func(t *testing.T) {
+			snap := emptyProject()
+			snap.Sections[0].Name = "v1"
+			before := repo(v1())
+			if tt.existing {
+				before.Issues = []github.Issue{open(5, 1, "sync")}
+			}
+			snap, _ = sync(t, cfg, before, true, snap)
+			state := repo(closedMilestone, tt.issue)
+			if !tt.complete {
+				state.Milestones = nil
+			}
+			after, _ := sync(t, cfg, state, tt.complete, snap)
+			if got := sectionName(after, find(t, after, "issue:5").SectionGID); got != tt.section {
+				t.Errorf("issue is in %q, want %q", got, tt.section)
+			}
+			want := 1
+			if tt.section == "No milestone" {
+				want = 2
+			}
+			if len(after.Sections) != want {
+				t.Errorf("sections = %v", after.Sections)
+			}
+			// The section is found again under another name, and used, not repeated.
+			after.Sections[want-1].Name += "!"
+			if tt.section == "No milestone" {
+				state.Issues = append(state.Issues, open(6, 0, "sync"))
+				after, _ = sync(t, cfg, state, tt.complete, after)
+				if len(after.Sections) != 2 || find(t, after, "issue:6").SectionGID != after.Sections[1].GID {
+					t.Errorf("sections = %v", after.Sections)
+				}
+			}
+		})
+	}
+	t.Run("only milestone sections, two issues", func(t *testing.T) {
 		snap := emptyProject()
 		snap.Sections[0].Name = "v1"
-		sync(t, cfg, repo(v1(), open(5, 0, "sync")), true, snap)
+		after, _ := sync(t, cfg, repo(v1(), open(5, 0, "sync"), open(6, 0, "sync")), true, snap)
+		if len(after.Sections) != 2 || find(t, after, "issue:5").SectionGID != find(t, after, "issue:6").SectionGID {
+			t.Errorf("got %s", dump(after))
+		}
+	})
+	t.Run("only milestone sections, milestones off", func(t *testing.T) {
+		snap := emptyProject()
+		snap.Sections[0].Name = "v1"
+		snap, _ = sync(t, cfg, repo(v1()), true, snap)
+		off := testConfig()
+		off.Filters.SyncMilestones = false
+		if after, _ := sync(t, off, repo(nil, open(5, 0)), true, snap); len(after.Sections) != 1 {
+			t.Errorf("sections = %v", after.Sections)
+		}
 	})
 }
 
@@ -908,7 +1169,7 @@ func TestPlanChecksFields(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			snap, cfg := emptyProject(), testConfig()
 			tt.change(snap, cfg)
-			plan, err := Plan(cfg, repo(v1()), true, snap)
+			plan, _, err := Plan(cfg, repo(v1()), true, snap)
 			if err == nil || plan != nil {
 				t.Fatalf("got %v, %v; want only an error", plan, err)
 			}
@@ -951,8 +1212,13 @@ func FuzzPlan(f *testing.F) {
 		snap := emptyProject()
 		snap.CustomFields[2].Format = pick("none", "percentage")
 		person := asana.Task{GID: "900", Name: "By a person", SectionGID: "100"}
-		snap.Tasks = append(snap.Tasks, person)
+		malformed := asana.Task{GID: "901", Name: "Bad key", SectionGID: "100", CustomFields: map[string]asana.Value{"1": {Text: pick("9#milestone:0", "9#issue:0", "9#issue:-1")}}}
+		snap.Tasks = append(snap.Tasks, person, malformed)
+		if r.IntN(3) == 0 {
+			snap.Sections[0].Name = "0a" // so that every section may hold a gate
+		}
 
+		outside := 70000
 		for range 6 {
 			state := repo(nil)
 			for n := range r.IntN(4) {
@@ -983,10 +1249,11 @@ func FuzzPlan(f *testing.F) {
 			// People edit what the sync made.
 			for i := range snap.Tasks {
 				task := &snap.Tasks[i]
-				if task.GID == person.GID || r.IntN(4) > 0 {
+				if task.GID == person.GID || task.GID == malformed.GID || r.IntN(4) > 0 {
 					continue
 				}
-				switch r.IntN(5) {
+				free := 30 - links(snap, task.GID)
+				switch r.IntN(7) {
 				case 0:
 					task.Name = "Edited"
 				case 1:
@@ -994,31 +1261,73 @@ func FuzzPlan(f *testing.F) {
 				case 2:
 					task.SectionGID = snap.Sections[r.IntN(len(snap.Sections))].GID
 				case 3:
-					if !slices.Contains(task.DependencyGIDs, person.GID) {
+					if free > 0 && links(snap, person.GID) < 30 && !slices.Contains(task.DependencyGIDs, person.GID) {
 						task.DependencyGIDs = append(task.DependencyGIDs, person.GID)
 					}
 				case 4:
 					task.CustomFields["7"] = option("72")
+				case 5: // use up all but at most 2 links
+					for range free - r.IntN(3) {
+						outside++
+						task.DependencyGIDs = append(task.DependencyGIDs, fmt.Sprint(outside))
+					}
+				case 6: // block a gate by hand
+					g := &snap.Tasks[r.IntN(len(snap.Tasks))]
+					if strings.Contains(g.CustomFields["1"].Text, "#milestone:") && g.GID != task.GID && g.GID != malformed.GID &&
+						free > 0 && links(snap, g.GID) < 30 && !slices.Contains(g.DependencyGIDs, task.GID) {
+						g.DependencyGIDs = append(g.DependencyGIDs, task.GID)
+					}
 				}
 			}
 
-			if r.IntN(2) == 0 { // an event about one issue
+			if r.IntN(2) == 0 { // an event about one issue, or a pull request's milestone
 				event := repo(nil)
-				if len(state.Issues) > 0 {
+				if len(state.Issues) > 0 && r.IntN(3) > 0 {
 					event.Issues = state.Issues[:1]
 				}
 				for _, m := range state.Milestones {
-					if len(event.Issues) > 0 && event.Issues[0].Milestone == m.Number {
+					if len(event.Issues) == 0 || event.Issues[0].Milestone == m.Number {
 						event.Milestones = []github.Milestone{m}
 					}
 				}
+				before := clone(snap)
 				snap, _ = sync(t, cfg, event, false, snap)
+				checkEvent(t, event, before, snap)
 			}
 			before := clone(snap)
 			snap, _ = sync(t, cfg, state, true, snap)
 			checkFullSync(t, cfg, state, before, snap)
 		}
 	})
+}
+
+// checkEvent requires that an event changes no task and no link of an item that
+// it does not show.
+func checkEvent(t *testing.T, event *github.RepoState, before, after *asana.Snapshot) {
+	t.Helper()
+	shown := map[string]bool{}
+	for _, m := range event.Milestones {
+		shown[fmt.Sprint("9#milestone:", m.Number)] = true
+	}
+	for _, i := range event.Issues {
+		shown[fmt.Sprint("9#issue:", i.Number)] = true
+	}
+	hidden := func(s *asana.Snapshot, deps []string) []string {
+		return slices.DeleteFunc(slices.Clone(deps), func(d string) bool {
+			return slices.ContainsFunc(s.Tasks, func(t asana.Task) bool { return t.GID == d && shown[t.CustomFields["1"].Text] })
+		})
+	}
+	for n, old := range before.Tasks {
+		now := after.Tasks[n] // tasks are only ever appended
+		was, is := hidden(before, old.DependencyGIDs), hidden(after, now.DependencyGIDs)
+		if !slices.Equal(was, is) {
+			t.Fatalf("event changed links of %s to items it does not show: %v, was %v", old.GID, is, was)
+		}
+		old.DependencyGIDs, now.DependencyGIDs = nil, nil
+		if !shown[old.CustomFields["1"].Text] && !reflect.DeepEqual(old, now) {
+			t.Fatalf("event changed a task it does not show: %s", dump(now))
+		}
+	}
 }
 
 func checkFullSync(t *testing.T, cfg *config.Config, state *github.RepoState, before, after *asana.Snapshot) {
@@ -1043,8 +1352,18 @@ func checkFullSync(t *testing.T, cfg *config.Config, state *github.RepoState, be
 		if slices.Contains(old.CustomFields["7"].OptionGIDs, "72") && !slices.Contains(now.CustomFields["7"].OptionGIDs, "72") {
 			t.Fatalf("a person's option was removed from %s", old.GID)
 		}
-		if old.GID == "900" && !reflect.DeepEqual(old, now) {
+		if (old.GID == "900" || old.GID == "901") && !reflect.DeepEqual(old, now) {
 			t.Fatalf("a person's task changed: %s", dump(now))
+		}
+	}
+	isIssue, gateSections := map[string]bool{}, map[string]bool{}
+	for key, task := range tasks {
+		var n int
+		if c, _ := fmt.Sscanf(key, "9#issue:%d", &n); c == 1 && n > 0 {
+			isIssue[task.GID] = true
+		}
+		if c, _ := fmt.Sscanf(key, "9#milestone:%d", &n); c == 1 && n > 0 {
+			gateSections[task.SectionGID] = true
 		}
 	}
 	blockers := map[int]map[string]bool{}
@@ -1063,6 +1382,9 @@ func checkFullSync(t *testing.T, cfg *config.Config, state *github.RepoState, be
 		}
 		if task.Completed != (i.Closed || excluded) || task.Name != i.Title {
 			t.Fatalf("issue %+v has task %s", i, dump(task))
+		}
+		if tasks[fmt.Sprint("9#milestone:", i.Milestone)] == nil && gateSections[task.SectionGID] || i.Milestone == 0 && gateSections[task.SectionGID] {
+			t.Fatalf("issue %+v is in a milestone's section", i)
 		}
 		if wanted && i.Milestone > 0 {
 			if blockers[i.Milestone] == nil {
@@ -1084,18 +1406,23 @@ func checkFullSync(t *testing.T, cfg *config.Config, state *github.RepoState, be
 		if sectionName(after, g.SectionGID) != m.Title || g.Name != "[Gate] app: "+m.Title {
 			t.Fatalf("milestone %+v has gate %s in %q", m, dump(g), sectionName(after, g.SectionGID))
 		}
-		linked := 0
+		linked := map[string]bool{}
 		for _, d := range g.DependencyGIDs {
-			if d == "900" {
-				continue
+			if isIssue[d] {
+				if !blockers[m.Number][d] {
+					t.Fatalf("gate %d is blocked by %s", m.Number, d)
+				}
+				linked[d] = true
 			}
-			if !blockers[m.Number][d] {
-				t.Fatalf("gate %d is blocked by %s", m.Number, d)
-			}
-			linked++
 		}
-		if want := min(20, len(blockers[m.Number])); linked != want {
-			t.Fatalf("gate %d has %d of %d links", m.Number, linked, want)
+		if len(linked) > 20 {
+			t.Fatalf("gate %d has %d links", m.Number, len(linked))
+		}
+		// Fewer than 20 needs a reason for each open issue left out.
+		for d := range blockers[m.Number] {
+			if len(linked) < 20 && !linked[d] && links(after, g.GID) < 30 && links(after, d) < 30 {
+				t.Fatalf("gate %d has %d links and lacks %s", m.Number, len(linked), d)
+			}
 		}
 		for _, i := range state.Issues {
 			if task := tasks[fmt.Sprint("9#issue:", i.Number)]; task != nil && i.Milestone == m.Number && task.SectionGID != g.SectionGID {
@@ -1104,7 +1431,7 @@ func checkFullSync(t *testing.T, cfg *config.Config, state *github.RepoState, be
 		}
 	}
 	for key, task := range tasks {
-		if key != "" && !alive[key] && !task.Completed {
+		if key != "" && task.GID != "901" && !alive[key] && !task.Completed {
 			t.Fatalf("%s is gone from GitHub but its task is open", key)
 		}
 	}

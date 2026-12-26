@@ -19,8 +19,7 @@ import (
 const (
 	// Asana allows a task this many dependencies and dependents combined.
 	linkLimit = 30
-	// maxBlockers leaves room for links people add. A snapshot does not show a
-	// gate's dependents, so filling the limit could make Asana reject a link.
+	// maxBlockers leaves room on a gate for links people add.
 	maxBlockers = 20
 )
 
@@ -29,14 +28,16 @@ const (
 var gateKey = regexp.MustCompile(`^[1-9]\d*#milestone:[1-9]\d*$`)
 
 // Plan returns the changes that bring the project in step with the repository,
-// in the order to make them. It is empty when there is nothing to do.
+// in the order to make them. It is empty when there is nothing to do. Warnings
+// name the tasks that Asana's limit keeps from being linked; they come back on
+// every run until someone removes a link.
 //
 // complete says that state is the whole repository, so that what it lacks is
 // gone from GitHub. Otherwise state holds only what an event was about; pass a
 // deleted milestone as a closed one.
-func Plan(cfg *config.Config, state *github.RepoState, complete bool, snap *asana.Snapshot) ([]Mutation, error) {
+func Plan(cfg *config.Config, state *github.RepoState, complete bool, snap *asana.Snapshot) (plan []Mutation, warnings []string, err error) {
 	if state.RepoID <= 0 {
-		return nil, errors.New("plan: the repository has no ID")
+		return nil, nil, errors.New("plan: the repository has no ID")
 	}
 	p := &planner{
 		cfg: cfg, state: state, complete: complete,
@@ -50,7 +51,7 @@ func Plan(cfg *config.Config, state *github.RepoState, complete bool, snap *asan
 		p.fields[f.GID] = f
 	}
 	if err := p.checkFields(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	p.index(snap.Tasks)
 
@@ -61,9 +62,9 @@ func Plan(cfg *config.Config, state *github.RepoState, complete bool, snap *asan
 		p.planIssues()
 	}
 	if cfg.Filters.SyncMilestones && cfg.Filters.Issues != nil {
-		p.planLinks()
+		p.planLinks(snap.Tasks)
 	}
-	return slices.Concat(p.sectionOps, p.taskOps, p.unlinks, p.links), nil
+	return slices.Concat(p.sectionOps, p.taskOps, p.unlinks, p.links), p.warnings, nil
 }
 
 type planner struct {
@@ -79,6 +80,7 @@ type planner struct {
 	gateSections map[string]bool        // sections holding any gate after the plan; set by planIssues
 
 	sectionOps, taskOps, unlinks, links []Mutation
+	warnings                            []string
 }
 
 // gate is a milestone's gate. task is nil when the plan creates it.
@@ -261,14 +263,6 @@ func (p *planner) planIssues() {
 	for _, g := range p.gates {
 		p.gateSections[g.section] = true
 	}
-	// The first section without a gate takes issues without a milestone.
-	home := ""
-	for _, s := range p.sections {
-		if !p.gateSections[s.GID] {
-			home = s.GID
-			break
-		}
-	}
 	seen := map[int]bool{}
 	for _, i := range p.issues() {
 		seen[i.Number] = true
@@ -277,13 +271,13 @@ func (p *planner) planIssues() {
 		if t == nil {
 			if !i.Closed && p.eligible(i) {
 				want, custom := p.issueFields(i, nil)
-				p.create(key, p.issueSection(i, home, home), want, custom)
+				p.create(key, p.issueSection(i, nil), want, custom)
 			}
 			continue
 		}
 		want, custom := p.issueFields(i, t)
 		p.update(t, want, custom)
-		p.move(t, *want.Name, p.issueSection(i, t.SectionGID, home))
+		p.move(t, *want.Name, p.issueSection(i, t))
 	}
 	if !p.complete {
 		return
@@ -303,23 +297,41 @@ func (p *planner) issues() []github.Issue {
 	return byNumber(p.state.Issues, func(i github.Issue) int { return i.Number })
 }
 
-// issueSection returns the section for an issue whose task is now in current.
-func (p *planner) issueSection(i github.Issue, current, home string) string {
-	if !p.cfg.Filters.SyncMilestones {
-		return current
-	}
-	if i.Milestone != 0 {
-		// An event can leave the milestone out, and one closed before the first
-		// sync has no gate.
+// issueSection returns the section for an issue. t is its task, or nil if it has
+// none yet.
+func (p *planner) issueSection(i github.Issue, t *asana.Task) string {
+	if p.cfg.Filters.SyncMilestones {
 		if g, ok := p.gates[i.Milestone]; ok {
 			return g.section
 		}
-		return current
+		// No gate: either the milestone was closed before the first sync, or this
+		// is an event that does not show it.
+		unseen := i.Milestone != 0 && !p.complete
+		if t != nil && (unseen || !p.gateSections[t.SectionGID]) {
+			return t.SectionGID
+		}
+	} else if t != nil {
+		return t.SectionGID
 	}
-	if p.gateSections[current] {
-		return home
+	return p.home()
+}
+
+// home returns the first section without a gate, for issues without a milestone.
+// It adds one if every section has a gate, unless sections are not synced: then
+// it returns "", which leaves the choice to Asana.
+func (p *planner) home() string {
+	for _, s := range p.sections {
+		if !p.gateSections[s.GID] {
+			return s.GID
+		}
 	}
-	return current
+	if !p.cfg.Filters.SyncMilestones {
+		return ""
+	}
+	s := asana.Ref{GID: "new:home", Name: "No milestone"}
+	p.sections = append(p.sections, s)
+	p.sectionOps = append(p.sectionOps, Mutation{Op: CreateSection, ID: s.GID, Name: s.Name})
+	return s.GID
 }
 
 func (p *planner) eligible(i github.Issue) bool {
@@ -350,29 +362,34 @@ func (p *planner) issueFields(i github.Issue, t *asana.Task) (asana.TaskFields, 
 		custom[s.CustomFieldGID] = option(status)
 	}
 	for _, f := range p.cfg.Mappings.LabelFields {
-		current, ok := custom[f.CustomFieldGID]
-		if !ok && t != nil {
-			current = t.CustomFields[f.CustomFieldGID]
+		var current []string
+		if t != nil {
+			current = t.CustomFields[f.CustomFieldGID].OptionGIDs
 		}
-		custom[f.CustomFieldGID] = asana.Value{OptionGIDs: labelOptions(i, f, current.OptionGIDs, p.fields[f.CustomFieldGID].Type)}
+		custom[f.CustomFieldGID] = asana.Value{OptionGIDs: p.labelOptions(i, f.CustomFieldGID, current)}
 	}
 	return want, custom
 }
 
-// labelOptions returns the options for an issue's labels. Options that no label
-// maps to were chosen by people and stay, unless a single-choice field needs to
-// hold a mapped one.
-func labelOptions(i github.Issue, f config.LabelField, current []string, fieldType string) []string {
-	var matched []string
-	for _, l := range slices.Sorted(maps.Keys(f.Labels)) {
-		if hasLabel(i, l) && !slices.Contains(matched, f.Labels[l]) {
-			matched = append(matched, f.Labels[l])
+// labelOptions returns a field's options for an issue's labels, from every
+// label_fields entry for that field. Options that no label maps to were chosen by
+// people and stay, unless a single-choice field needs to hold a mapped one.
+func (p *planner) labelOptions(i github.Issue, gid string, current []string) []string {
+	var matched, mapped []string
+	for _, f := range p.cfg.Mappings.LabelFields {
+		if f.CustomFieldGID != gid {
+			continue
+		}
+		for _, l := range slices.Sorted(maps.Keys(f.Labels)) {
+			mapped = append(mapped, f.Labels[l])
+			if hasLabel(i, l) && !slices.Contains(matched, f.Labels[l]) {
+				matched = append(matched, f.Labels[l])
+			}
 		}
 	}
-	if fieldType == "enum" && len(matched) > 0 {
+	if p.fields[gid].Type == "enum" && len(matched) > 0 {
 		return matched[:1]
 	}
-	mapped := slices.Collect(maps.Values(f.Labels))
 	for _, o := range current {
 		if !slices.Contains(mapped, o) {
 			matched = append(matched, o)
@@ -382,60 +399,98 @@ func labelOptions(i github.Issue, f config.LabelField, current []string, fieldTy
 }
 
 // planLinks makes open issues block their milestone's gate.
-func (p *planner) planLinks() {
+func (p *planner) planLinks(tasks []asana.Task) {
+	// Asana's limit counts links at both ends. Dependents are not in a snapshot,
+	// but those in the project show up as other tasks' dependencies.
+	used := map[string]int{}
+	for _, t := range tasks {
+		used[t.GID] += len(t.DependencyGIDs)
+		for _, d := range t.DependencyGIDs {
+			used[d]++
+		}
+	}
 	numbers := map[string]int{} // issue task GID -> issue number
 	for _, n := range p.taskNumbers(p.issueKey) {
 		numbers[p.tasks[p.issueKey(n)].GID] = n
 	}
+	type blocker struct{ id, name string }
 	known := map[int]bool{}
-	blockers := map[int][]string{} // milestone number -> tasks, by issue number
+	blockers := map[int][]blocker{} // by milestone number, in order of issue number
 	for _, i := range p.issues() {
 		known[i.Number] = true
 		if i.Closed || !p.eligible(i) {
 			continue
 		}
-		id := "new:" + p.issueKey(i.Number)
+		b := blocker{"new:" + p.issueKey(i.Number), strings.TrimSpace(i.Title)}
 		if t := p.tasks[p.issueKey(i.Number)]; t != nil {
-			id = t.GID
+			b.id = t.GID
 		}
-		blockers[i.Milestone] = append(blockers[i.Milestone], id)
+		blockers[i.Milestone] = append(blockers[i.Milestone], b)
 	}
-	for _, n := range slices.Sorted(maps.Keys(p.gates)) {
-		g := p.gates[n]
-		var linked []string // to issues that may be linked, or that this state does not show
-		others := 0
-		if g.task != nil {
-			for _, d := range g.task.DependencyGIDs {
-				if number, ours := numbers[d]; !ours {
-					others++
-				} else if slices.Contains(blockers[n], d) || !known[number] && !p.complete {
-					linked = append(linked, d)
-				}
-			}
-		}
-		room := max(0, min(maxBlockers, linkLimit-others))
-		slices.SortFunc(linked, func(a, b string) int { return cmp.Compare(numbers[a], numbers[b]) })
-		keep := linked
-		if p.complete {
-			// Only a full sync sees every link's issue, so only it can choose.
-			keep = linked[:min(room, len(linked))]
-		}
+	gates := slices.Sorted(maps.Keys(p.gates))
 
-		var add, remove []string
-		for _, id := range blockers[n] {
-			if len(keep)+len(add) < room && !slices.Contains(keep, id) {
-				add = append(add, id)
+	// Every removal is decided before any addition, since it frees a link on an
+	// issue that moves to another gate.
+	linked := map[int][]string{}
+	for _, n := range gates {
+		g := p.gates[n]
+		if g.task == nil {
+			continue
+		}
+		var keep, remove []string
+		for _, d := range g.task.DependencyGIDs {
+			number, ours := numbers[d]
+			if !ours {
+				continue
+			}
+			wanted := slices.ContainsFunc(blockers[n], func(b blocker) bool { return b.id == d })
+			if wanted || !known[number] && !p.complete {
+				keep = append(keep, d)
+			} else {
+				remove = append(remove, d)
 			}
 		}
-		if g.task != nil {
-			for _, d := range g.task.DependencyGIDs {
-				if _, ours := numbers[d]; ours && !slices.Contains(keep, d) {
-					remove = append(remove, d)
-				}
-			}
+		// Only a full sync sees every link's issue, so only it can choose.
+		if p.complete && len(keep) > maxBlockers {
+			slices.SortFunc(keep, func(a, b string) int { return cmp.Compare(numbers[a], numbers[b]) })
+			remove = append(remove, keep[maxBlockers:]...)
+			keep = keep[:maxBlockers]
 		}
+		linked[n] = keep
 		if len(remove) > 0 {
+			used[g.id] -= len(remove)
+			for _, d := range remove {
+				used[d]--
+			}
 			p.unlinks = append(p.unlinks, Mutation{Op: RemoveDependencies, ID: g.id, Name: g.name, Dependencies: remove})
+		}
+	}
+
+	for _, n := range gates {
+		g := p.gates[n]
+		var add []string
+		gateFull := false
+		for _, b := range blockers[n] {
+			if slices.Contains(linked[n], b.id) {
+				continue
+			}
+			if used[b.id] >= linkLimit {
+				p.warnings = append(p.warnings, fmt.Sprintf("task %s %q cannot block %q: it already has %d links, the most Asana allows; remove one", b.id, b.name, g.name, used[b.id]))
+				continue
+			}
+			if len(linked[n])+len(add) >= maxBlockers {
+				continue
+			}
+			if used[g.id] >= linkLimit {
+				gateFull = true
+				continue
+			}
+			add = append(add, b.id)
+			used[g.id]++
+			used[b.id]++
+		}
+		if gateFull {
+			p.warnings = append(p.warnings, fmt.Sprintf("task %s %q is not blocked by all its open issues: it already has %d links, the most Asana allows; remove some", g.id, g.name, used[g.id]))
 		}
 		if len(add) > 0 {
 			p.links = append(p.links, Mutation{Op: AddDependencies, ID: g.id, Name: g.name, Dependencies: add})
@@ -467,9 +522,6 @@ func (p *planner) update(t *asana.Task, want asana.TaskFields, custom map[string
 	if want.Name != nil {
 		name = *want.Name
 	}
-	// The key is what found the task. A config that names its field twice must not
-	// overwrite it, or every run would create the task again.
-	delete(custom, p.cfg.Mappings.CorrelationFieldGID)
 	if fields := p.diff(t, want, custom); fields != nil {
 		p.taskOps = append(p.taskOps, Mutation{Op: UpdateTask, ID: t.GID, Name: name, Fields: fields})
 	}
@@ -535,8 +587,15 @@ func (p *planner) fieldValue(gid string, v asana.Value) any {
 // before anything is written.
 func (p *planner) checkFields() error {
 	var problems []string
+	const labelFields = "mappings.label_fields["
+	usedBy := map[string]string{} // field GID -> path of the first setting that names it
 	check := func(path, gid string, types []string, options ...string) {
 		f, ok := p.fields[gid]
+		if first := usedBy[gid]; first == "" {
+			usedBy[gid] = path
+		} else if f.Type != "multi_enum" || !strings.HasPrefix(first, labelFields) || !strings.HasPrefix(path, labelFields) {
+			problems = append(problems, fmt.Sprintf("%s: field %s is already used by %s", path, gid, first))
+		}
 		if !ok {
 			problems = append(problems, fmt.Sprintf("%s: the project has no field %s", path, gid))
 			return
@@ -570,7 +629,7 @@ func (p *planner) checkFields() error {
 		check("mappings.status_field", s.CustomFieldGID, []string{"enum"}, options...)
 	}
 	for i, f := range m.LabelFields {
-		check(fmt.Sprintf("mappings.label_fields[%d]", i), f.CustomFieldGID, []string{"enum", "multi_enum"},
+		check(fmt.Sprintf("%s%d]", labelFields, i), f.CustomFieldGID, []string{"enum", "multi_enum"},
 			slices.Compact(slices.Sorted(maps.Values(f.Labels)))...)
 	}
 	if len(problems) > 0 {

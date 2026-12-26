@@ -7,8 +7,8 @@
 - [x] 4. A test model of Asana that applies a plan and enforces the limit of 30. Premise: `write.go:80-81`; interacting inputs, so a fuzz test is used. Check: for generated states and snapshots, applying a plan makes the next one empty, no placeholder is used before its create, and people's links and options survive.
 - [x] 4.1. Review round 1: an event keeps links to issues it does not show. Premise: `planner.go` cut links above 20 on every run. Check: `TestPlanEventKeepsOtherLinks`.
 - [x] 4.2. Review round 1: numbers below 1 in a key are ignored. Premise: `taskNumbers` and `gateKey` accepted 0. Check: `TestPlanIgnoresMalformedKeys`.
-- [ ] 4.3. Review round 1: a section for issues without a milestone. Premise: `planIssues` leaves `home` empty; decision 11. Check: placement and an empty second plan, for full and event runs, moves and creates.
-- [ ] 4.4. Review round 1: count links at both ends and warn. Premise: `planLinks` counts only the gate's dependencies; decision 12. Check: 29 and 30 links, reassignment to another gate, a gate with links both ways; the test model and `FuzzPlan` count both ends.
-- [ ] 4.5. Review round 1: reject two settings for one field. Premise: `checkFields` looks at each setting alone; decision 13. Check: each pair of settings, on new and existing tasks, and shared `multi_enum` entries.
+- [x] 4.3. Review round 1: a section for issues without a milestone. Premise: `planIssues` leaves `home` empty; decision 11. Check: placement and an empty second plan, for full and event runs, moves and creates.
+- [x] 4.4. Review round 1: count links at both ends and warn. Premise: `planLinks` counts only the gate's dependencies; decision 12. Check: 29 and 30 links, reassignment to another gate, a gate with links both ways; the test model and `FuzzPlan` count both ends.
+- [x] 4.5. Review round 1: reject two settings for one field. Premise: `checkFields` looks at each setting alone; decision 13. Check: each pair of settings, on new and existing tasks, and shared `multi_enum` entries.
 - [ ] 5. Mutation results on the pull request; `task verify` and `Required` green.
 - [ ] 6. Archive this change after the approving review record. Check: `ateam state spec-check` passes.
