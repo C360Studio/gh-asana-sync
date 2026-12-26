@@ -1,0 +1,372 @@
+package github
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// fakeGitHub answers "path" or "path?page=n" with a JSON body, linking to the
+// next page while there is one. A body that is a number is a bare status code.
+func fakeGitHub(t *testing.T, replies map[string]string) *Client {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer secret" {
+			t.Errorf("%s: Authorization = %q", r.URL, got)
+		}
+		q := r.URL.Query()
+		if strings.HasSuffix(r.URL.Path, "/issues") || strings.HasSuffix(r.URL.Path, "/milestones") {
+			if q.Get("state") != "all" {
+				t.Errorf("%s: lists only some states", r.URL)
+			}
+		}
+		page := 1
+		fmt.Sscan(q.Get("page"), &page)
+		key := func(p int) string {
+			if p == 1 {
+				return r.URL.Path
+			}
+			return fmt.Sprintf("%s?page=%d", r.URL.Path, p)
+		}
+		body, ok := replies[key(page)]
+		if !ok {
+			t.Errorf("unexpected request %s", r.URL)
+			w.WriteHeader(http.StatusTeapot)
+			return
+		}
+		if _, ok := replies[key(page+1)]; ok {
+			q.Set("page", fmt.Sprint(page+1))
+			next := "http://" + r.Host + r.URL.Path + "?" + q.Encode()
+			q.Set("page", "1")
+			first := "http://" + r.Host + r.URL.Path + "?" + q.Encode()
+			w.Header().Set("Link", fmt.Sprintf(`<%s>; rel="first", <%s>; rel="next"`, first, next))
+		}
+		var status int
+		if n, _ := fmt.Sscanf(body, "%d", &status); n == 1 {
+			w.WriteHeader(status)
+			return
+		}
+		fmt.Fprint(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	return &Client{BaseURL: srv.URL, Token: "secret"}
+}
+
+func snapshotReplies() map[string]string {
+	return map[string]string{
+		"/repos/octocat/hello-world": `{"full_name":"octocat/Hello-World"}`,
+		"/repos/octocat/Hello-World/issues": `[
+			{"number":1,"title":"One","html_url":"u1","state":"closed","labels":[{"name":"Bug"},{"name":"p1"}],"milestone":{"number":7}},
+			{"number":2,"title":"PR","state":"open","pull_request":{"url":"x"}}]`,
+		"/repos/octocat/Hello-World/issues?page=2":     `[{"number":3,"title":"PR","state":"closed","pull_request":{"url":"x"}}]`,
+		"/repos/octocat/Hello-World/issues?page=3":     `[{"number":4,"title":"Four","html_url":"u4","state":"open","labels":[],"milestone":null}]`,
+		"/repos/octocat/Hello-World/milestones":        `[{"number":7,"title":"v1","html_url":"m7","state":"open","due_on":"2026-01-31T08:00:00Z","open_issues":2,"closed_issues":3}]`,
+		"/repos/octocat/Hello-World/milestones?page=2": `[{"number":8,"title":"v2","html_url":"m8","state":"closed","due_on":null}]`,
+		"/repos/octocat/Hello-World/releases":          `[{"tag_name":"v3","draft":true},{"tag_name":"v2-rc1","name":"RC","html_url":"r2","prerelease":true}]`,
+		"/repos/octocat/Hello-World/releases?page=2":   `[{"tag_name":"v1","name":"First","html_url":"r1"}]`,
+	}
+}
+
+// spec: github / Complete repository snapshot
+// spec: github / Normalized GitHub state
+func TestState(t *testing.T) {
+	c := fakeGitHub(t, snapshotReplies())
+	c.BaseURL += "/" // as someone may well type it
+	got, err := c.State(context.Background(), "octocat/hello-world")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := &RepoState{
+		Repo: "octocat/Hello-World",
+		Issues: []Issue{
+			{Number: 1, Title: "One", URL: "u1", Closed: true, Labels: []string{"Bug", "p1"}, Milestone: 7},
+			{Number: 4, Title: "Four", URL: "u4"},
+		},
+		Milestones: []Milestone{
+			{Number: 7, Title: "v1", URL: "m7", DueOn: "2026-01-31", OpenIssues: 2, ClosedIssues: 3},
+			{Number: 8, Title: "v2", URL: "m8", Closed: true},
+		},
+		Releases: []Release{
+			{Tag: "v2-rc1", Name: "RC", URL: "r2", Prerelease: true},
+			{Tag: "v1", Name: "First", URL: "r1"},
+		},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
+}
+
+// spec: github / Complete repository snapshot
+func TestStateIsAllOrNothing(t *testing.T) {
+	// Each request in turn fails, or succeeds with a damaged reply.
+	for path := range snapshotReplies() {
+		for _, reply := range []string{"502", `[{"number":`, ``, `null`, `[]junk`, `[][]`, `[{}]`, `[null]`, `{}`} {
+			t.Run(path+" "+reply, func(t *testing.T) {
+				replies := snapshotReplies()
+				replies[path] = reply
+				got, err := fakeGitHub(t, replies).State(context.Background(), "octocat/hello-world")
+				if err == nil || got != nil {
+					t.Errorf("got %+v, %v; want only an error", got, err)
+				}
+			})
+		}
+	}
+	const base = "/repos/octocat/Hello-World"
+	for path, reply := range map[string]string{
+		"/repos/octocat/hello-world": `{"full_name":"octocat/Hello-World"}junk`,
+		base + "/issues":             `[{"number":1},{"title":"no number","pull_request":{}}]`,
+		base + "/issues?page=2":      `[{"number":1,"milestone":{"title":"no number"}}]`,
+		base + "/milestones?page=2":  `[{"number":-1}]`,
+		base + "/releases?page=2":    `[{"tag_name":"v1"},{"name":"no tag"}]`,
+	} {
+		t.Run(path+" "+reply, func(t *testing.T) {
+			replies := snapshotReplies()
+			replies[path] = reply
+			got, err := fakeGitHub(t, replies).State(context.Background(), "octocat/hello-world")
+			if err == nil || got != nil {
+				t.Errorf("got %+v, %v; want only an error", got, err)
+			}
+		})
+	}
+	t.Run("reply without a name", func(t *testing.T) {
+		got, err := fakeGitHub(t, map[string]string{"/repos/o/r": `{}`}).State(context.Background(), "o/r")
+		if err == nil || got != nil {
+			t.Errorf("got %+v, %v; want only an error", got, err)
+		}
+	})
+}
+
+// spec: github / Complete repository snapshot
+func TestStateEmptyRepository(t *testing.T) {
+	got, err := fakeGitHub(t, map[string]string{
+		"/repos/o/r":            `{"full_name":"o/r"}`,
+		"/repos/o/r/issues":     `[]`,
+		"/repos/o/r/milestones": ` [ ] `,
+		"/repos/o/r/releases":   `[{"tag_name":"","draft":true}]`, // a draft may lack a tag
+	}).State(context.Background(), "o/r")
+	if want := (&RepoState{Repo: "o/r"}); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v, %v; want %+v", got, err, want)
+	}
+}
+
+// A Link header may be split over several fields, and written in several ways.
+//
+// spec: github / Complete repository snapshot
+func TestNextPageLink(t *testing.T) {
+	rows := map[string][2]string{
+		"issues":     {`[{"number":1}]`, `[{"number":2}]`},
+		"milestones": {`[{"number":1}]`, `[{"number":2}]`},
+		"releases":   {`[{"tag_name":"1"}]`, `[{"tag_name":"2"}]`},
+	}
+	for desc, links := range map[string][]string{
+		"one field":        {`<?page=9>; rel="last", <?page=2>; rel="next"`},
+		"second field":     {`<?page=9>; rel="last"`, `<?page=2>; rel="next"`},
+		"first field":      {`<?page=2>; rel="next"`, `<?page=9>; rel="last"`},
+		"unquoted":         {`<?page=9>; rel=last, <?page=2>; rel=next`},
+		"another param":    {`<?page=2>; title="x"; rel="next"`},
+		"comma in address": {`<?page=9&l=a,b>; rel="last", <?page=2&l=a,b>; rel="next"`},
+	} {
+		t.Run(desc, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				pages, ok := rows[strings.TrimPrefix(r.URL.Path, "/repos/o/r/")]
+				switch {
+				case !ok:
+					fmt.Fprint(w, `{"full_name":"o/r"}`)
+				case r.URL.Query().Get("page") == "":
+					for _, l := range links {
+						w.Header().Add("Link", l)
+					}
+					fmt.Fprint(w, pages[0])
+				case r.URL.Query().Get("page") == "2":
+					w.Header().Set("Link", `<?page=1>; rel="prev"`)
+					fmt.Fprint(w, pages[1])
+				default:
+					t.Errorf("unexpected request %s", r.URL)
+				}
+			}))
+			defer srv.Close()
+			got, err := (&Client{BaseURL: srv.URL}).State(context.Background(), "o/r")
+			want := &RepoState{
+				Repo:       "o/r",
+				Issues:     []Issue{{Number: 1}, {Number: 2}},
+				Milestones: []Milestone{{Number: 1}, {Number: 2}},
+				Releases:   []Release{{Tag: "1"}, {Tag: "2"}},
+			}
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Errorf("got %+v, %v; want %+v", got, err, want)
+			}
+		})
+	}
+}
+
+// spec: github / Current milestone counts
+func TestMilestone(t *testing.T) {
+	c := fakeGitHub(t, map[string]string{
+		"/repos/o/r/milestones/7": `{"number":7,"title":"v1","html_url":"m7","state":"open","open_issues":0,"closed_issues":1}`,
+		"/repos/o/r/milestones/8": "404",
+		"/repos/o/r/milestones/9": "500",
+	})
+	got, err := c.Milestone(context.Background(), "o/r", 7)
+	want := &Milestone{Number: 7, Title: "v1", URL: "m7", ClosedIssues: 1}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v, %v; want %+v", got, err, want)
+	}
+	if got, err := c.Milestone(context.Background(), "o/r", 8); !errors.Is(err, ErrNotFound) || got != nil {
+		t.Errorf("deleted milestone: got %+v, %v; want ErrNotFound", got, err)
+	}
+	if got, err := c.Milestone(context.Background(), "o/r", 9); err == nil || errors.Is(err, ErrNotFound) || got != nil {
+		t.Errorf("server error: got %+v, %v; want an error other than ErrNotFound", got, err)
+	}
+	for _, reply := range []string{`null`, `{}`, ``, `{"number":7}junk`, `{"number":8}`} {
+		c := fakeGitHub(t, map[string]string{"/repos/o/r/milestones/7": reply})
+		if got, err := c.Milestone(context.Background(), "o/r", 7); err == nil || errors.Is(err, ErrNotFound) || got != nil {
+			t.Errorf("reply %q: got %+v, %v; want an error other than ErrNotFound", reply, got, err)
+		}
+	}
+}
+
+// spec: github / Safe API requests
+func TestRepositoryName(t *testing.T) {
+	c := fakeGitHub(t, nil) // reports any request
+	for _, repo := range []string{"", "r", "o/", "/r", "o/r/x", "https://github.com/o/r", "o/r?x=1", "o/r\n"} {
+		if _, err := c.State(context.Background(), repo); err == nil {
+			t.Errorf("State accepted %q", repo)
+		}
+		if _, err := c.Milestone(context.Background(), repo, 1); err == nil {
+			t.Errorf("Milestone accepted %q", repo)
+		}
+	}
+}
+
+// spec: github / Safe API requests
+func TestTokenStaysOnHost(t *testing.T) {
+	var reached atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reached.Add(1)
+		fmt.Fprint(w, `{"full_name":"o/r"}`)
+	}))
+	defer other.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/o/linked":
+			fmt.Fprint(w, `{"full_name":"o/linked"}`)
+		case "/repos/o/linked/issues":
+			w.Header().Set("Link", `<`+other.URL+`/x>; rel="next"`)
+			fmt.Fprint(w, `[]`)
+		case "/repos/o/redirected":
+			http.Redirect(w, r, other.URL, http.StatusMovedPermanently)
+		case "/repos/o/https":
+			http.Redirect(w, r, "https://"+r.Host, http.StatusMovedPermanently)
+		}
+	}))
+	defer srv.Close()
+	c := &Client{BaseURL: srv.URL, Token: "secret"}
+	for _, repo := range []string{"o/linked", "o/redirected", "o/https"} {
+		got, err := c.State(context.Background(), repo)
+		if err == nil || !strings.Contains(err.Error(), "refusing") || got != nil {
+			t.Errorf("%s: got %+v, %v; want a refusal", repo, got, err)
+		}
+	}
+	if n := reached.Load(); n != 0 {
+		t.Errorf("the other host got %d requests", n)
+	}
+}
+
+// GitHub redirects the old name of a renamed repository on the same host.
+//
+// spec: github / Complete repository snapshot
+func TestRenamedRepository(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/o/old":
+			http.Redirect(w, r, "/repositories/1", http.StatusMovedPermanently)
+		case "/repositories/1":
+			fmt.Fprint(w, `{"full_name":"o/new"}`)
+		case "/repos/o/new/issues", "/repos/o/new/milestones", "/repos/o/new/releases":
+			fmt.Fprint(w, `[]`)
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+		}
+	}))
+	defer srv.Close()
+	got, err := (&Client{BaseURL: srv.URL}).State(context.Background(), "o/old")
+	if err != nil || got.Repo != "o/new" {
+		t.Errorf("got %+v, %v; want o/new", got, err)
+	}
+}
+
+// spec: github / Safe API requests
+func TestErrorMessages(t *testing.T) {
+	const limit = `{"message":"API rate limit exceeded"}`
+	tests := []struct {
+		desc    string
+		status  int
+		headers map[string]string
+		body    string
+		want    string
+	}{
+		// 1700000000 is 2023-11-14 22:13:20 UTC.
+		{"hourly limit", 403, map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1700000000"}, limit,
+			"403 Forbidden: API rate limit exceeded (rate limited; try again after 2023-11-14T22:13:20Z)"},
+		{"short limit", 429, map[string]string{"Retry-After": "60", "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1700000000"}, limit,
+			"429 Too Many Requests: API rate limit exceeded (rate limited; Retry-After: 60)"},
+		{"no permission", 403, map[string]string{"X-RateLimit-Remaining": "42", "X-RateLimit-Reset": "1700000000"}, `{"message":"Resource not accessible by integration"}`,
+			"403 Forbidden: Resource not accessible by integration"},
+		{"bad token", 401, nil, `{"message":"Bad credentials"}`, "401 Unauthorized: Bad credentials"},
+		{"proxy page", 502, nil, `<html>`, "502 Bad Gateway"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.desc, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				for k, v := range tt.headers {
+					w.Header().Set(k, v)
+				}
+				w.WriteHeader(tt.status)
+				fmt.Fprint(w, tt.body)
+			}))
+			defer srv.Close()
+			_, err := (&Client{BaseURL: srv.URL, Token: "secret"}).Milestone(context.Background(), "o/r", 7)
+			want := "GET " + srv.URL + "/repos/o/r/milestones/7: " + tt.want
+			if err == nil || err.Error() != want {
+				t.Errorf("got  %v\nwant %s", err, want)
+			}
+		})
+	}
+}
+
+// spec: github / Safe API requests
+func TestStopsWaiting(t *testing.T) {
+	arrived := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		arrived <- struct{}{}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second): // fail the test instead of hanging it
+		}
+	}))
+	defer srv.Close()
+	c := &Client{BaseURL: srv.URL}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-arrived
+		cancel()
+	}()
+	if _, err := c.State(ctx, "o/r"); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled: err = %v", err)
+	}
+
+	defer func(d time.Duration) { requestTimeout = d }(requestTimeout)
+	requestTimeout = 10 * time.Millisecond
+	var timeout interface{ Timeout() bool }
+	if _, err := c.State(context.Background(), "o/r"); !errors.As(err, &timeout) || !timeout.Timeout() {
+		t.Errorf("slow reply: err = %v", err)
+	}
+}
