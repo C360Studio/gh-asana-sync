@@ -66,6 +66,9 @@ func newFake(t *testing.T, answers ...answer) *fake {
 		if a.retryAfter != "" {
 			w.Header().Set("Retry-After", a.retryAfter)
 		}
+		if a.status == http.StatusFound {
+			w.Header().Set("Location", "/elsewhere")
+		}
 		w.WriteHeader(a.status)
 		io.WriteString(w, a.body)
 	}))
