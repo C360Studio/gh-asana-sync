@@ -120,7 +120,7 @@ func syncProject(command string, args []string, asanaURL string, getenv func(str
 	}
 
 	if path := getenv("GITHUB_STEP_SUMMARY"); path != "" {
-		gates, issues := sync.Count(cfg.Mappings.CorrelationFieldGID, state.RepoID, snap, r.Changes)
+		gates, issues := sync.Count(cfg, state, snap, r.Changes)
 		if err := r.appendSummary(path, token, gates, issues); err != nil {
 			r.Warnings = append(r.Warnings, fmt.Sprintf("the step summary was not written: %v", err))
 		}
@@ -129,7 +129,8 @@ func syncProject(command string, args []string, asanaURL string, getenv func(str
 }
 
 // eventState returns the state an event is about, and whether that is the whole
-// repository.
+// repository. An event can wait while its repository is renamed and another takes
+// the name, so nothing is read by name without comparing the ID.
 func eventState(ctx context.Context, gh *github.Client, e github.EventEnvelope) (state *github.RepoState, complete bool, err error) {
 	state = &github.RepoState{RepoID: e.RepoID, Repo: e.Repo}
 	if e.Issue != nil {
@@ -143,7 +144,15 @@ func eventState(ctx context.Context, gh *github.Client, e github.EventEnvelope) 
 		m.Closed = true
 		state.Milestones = []github.Milestone{m}
 	default:
-		m, err := gh.Milestone(ctx, e.Repo, e.Milestone.Number)
+		id, name, err := gh.Repo(ctx, e.Repo)
+		if err != nil {
+			return nil, false, err
+		}
+		if id != e.RepoID {
+			return nil, false, otherRepo(e, id)
+		}
+		state.Repo = name
+		m, err := gh.Milestone(ctx, name, e.Milestone.Number)
 		if errors.Is(err, github.ErrNotFound) {
 			// Deleted, or hidden from the token. Reading everything tells which:
 			// it fails without access.
@@ -155,9 +164,18 @@ func eventState(ctx context.Context, gh *github.Client, e github.EventEnvelope) 
 		}
 	}
 	if full {
-		state, err = gh.State(ctx, e.Repo)
+		if state, err = gh.State(ctx, e.Repo); err != nil {
+			return nil, false, err
+		}
+		if state.RepoID != e.RepoID {
+			return nil, false, otherRepo(e, state.RepoID)
+		}
 	}
-	return state, full, err
+	return state, full, nil
+}
+
+func otherRepo(e github.EventEnvelope, id int64) error {
+	return fmt.Errorf("the event is about repository %d, but %s is now repository %d; nothing was synced", e.RepoID, e.Repo, id)
 }
 
 // print writes the report and returns the exit code.

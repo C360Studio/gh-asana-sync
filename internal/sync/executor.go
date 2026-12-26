@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/C360Studio/gh-asana-sync/internal/asana"
+	"github.com/C360Studio/gh-asana-sync/internal/config"
+	"github.com/C360Studio/gh-asana-sync/internal/github"
 )
 
 // Execute makes the changes of a plan in order and returns those it made, with
@@ -86,43 +88,31 @@ func execute(ctx context.Context, c *asana.Client, projectGID string, m Mutation
 type Counts struct{ Created, Updated, Unchanged int }
 
 // Count sorts a repository's gates and issue tasks by what changes did to them.
-// snap is the project before the changes, which may be planned or made.
-func Count(correlationFieldGID string, repoID int64, snap *asana.Snapshot, changes []Mutation) (gates, issues Counts) {
-	const created, updated, unchanged = 1, 2, 3
-	state := map[string]int{}   // by correlation key
-	keys := map[string]string{} // task ID -> correlation key
-	for _, t := range snap.Tasks {
-		if key := t.CustomFields[correlationFieldGID].Text; key != "" {
-			keys[t.GID] = key
-			state[key] = unchanged
-		}
-	}
+// snap is the project before the changes, which may be planned or made. Tasks
+// that Plan would not take for the repository's are left out.
+func Count(cfg *config.Config, state *github.RepoState, snap *asana.Snapshot, changes []Mutation) (gates, issues Counts) {
+	p := &planner{cfg: cfg, state: state, tasks: map[string]*asana.Task{}, gates: map[int]gate{}, foreignGates: map[string]bool{}}
+	p.index(snap.Tasks)
+	changed := map[string]bool{}
 	for _, m := range changes {
-		if m.Op == CreateTask {
-			key, _ := m.Fields.CustomFields[correlationFieldGID].(string)
-			keys[m.ID] = key
-			state[key] = created
-		} else if key := keys[m.ID]; key != "" && state[key] != created {
-			state[key] = updated
-		}
-	}
-	for key, s := range state {
-		var c *Counts
-		if strings.HasPrefix(key, fmt.Sprintf("%d#milestone:", repoID)) {
-			c = &gates
-		} else if strings.HasPrefix(key, fmt.Sprintf("%d#issue:", repoID)) {
-			c = &issues
+		if m.Op != CreateTask {
+			changed[m.ID] = true
+		} else if key, _ := m.Fields.CustomFields[cfg.Mappings.CorrelationFieldGID].(string); strings.Contains(key, "#milestone:") {
+			gates.Created++
 		} else {
-			continue
-		}
-		switch s {
-		case created:
-			c.Created++
-		case updated:
-			c.Updated++
-		case unchanged:
-			c.Unchanged++
+			issues.Created++
 		}
 	}
+	count := func(c *Counts, key func(int) string) {
+		for _, n := range p.taskNumbers(key) {
+			if changed[p.tasks[key(n)].GID] {
+				c.Updated++
+			} else {
+				c.Unchanged++
+			}
+		}
+	}
+	count(&gates, p.milestoneKey)
+	count(&issues, p.issueKey)
 	return gates, issues
 }

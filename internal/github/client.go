@@ -36,17 +36,11 @@ type Client struct {
 // State reads the whole repository, given as owner/name. It returns no state on
 // any failure, since a part of one would look like deleted issues.
 func (c *Client) State(ctx context.Context, repo string) (*RepoState, error) {
-	if !repoName.MatchString(repo) {
-		return nil, fmt.Errorf("repository %q: must be owner/name", repo)
-	}
-	var r apiRepo
-	if _, err := c.get(ctx, c.url("/repos/"+repo), &r); err != nil {
+	id, name, err := c.Repo(ctx, repo)
+	if err != nil {
 		return nil, err
 	}
-	if err := r.check(); err != nil {
-		return nil, fmt.Errorf("GET %s: %w", c.url("/repos/"+repo), err)
-	}
-	base := "/repos/" + r.FullName
+	base := "/repos/" + name
 
 	// Oldest first, so that edits do not move issues between pages. Issues come
 	// before milestones, so that a milestone added meanwhile is still found.
@@ -63,7 +57,7 @@ func (c *Client) State(ctx context.Context, repo string) (*RepoState, error) {
 		return nil, err
 	}
 
-	state := &RepoState{RepoID: r.ID, Repo: r.FullName}
+	state := &RepoState{RepoID: id, Repo: name}
 	for _, i := range issues {
 		if i.PullRequest == nil {
 			state.Issues = append(state.Issues, i.normalize())
@@ -78,6 +72,22 @@ func (c *Client) State(ctx context.Context, repo string) (*RepoState, error) {
 		}
 	}
 	return state, nil
+}
+
+// Repo reads the ID and full name of the repository that a name stands for now.
+// After a rename or a transfer, another repository can take the old name.
+func (c *Client) Repo(ctx context.Context, repo string) (id int64, name string, err error) {
+	if !repoName.MatchString(repo) {
+		return 0, "", fmt.Errorf("repository %q: must be owner/name", repo)
+	}
+	var r apiRepo
+	if _, err := c.get(ctx, c.url("/repos/"+repo), &r); err != nil {
+		return 0, "", err
+	}
+	if err := r.check(); err != nil {
+		return 0, "", fmt.Errorf("GET %s: %w", c.url("/repos/"+repo), err)
+	}
+	return r.ID, r.FullName, nil
 }
 
 // Milestone reads one milestone with its current counts. The error matches

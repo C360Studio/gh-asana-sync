@@ -216,6 +216,7 @@ type world struct {
 	asana                        *fakeAsana
 	asanaURL                     string
 	issues, milestones, releases string            // JSON lists
+	repoID                       int               // what o/app is now
 	hidden                       bool              // GitHub answers 404
 	asked                        []string          // GitHub paths
 	env                          map[string]string // what the commands see
@@ -231,6 +232,7 @@ func newWorld(t *testing.T) *world {
 			{"number":2,"title":"Two","state":"open","milestone":{"number":1}},
 			{"number":3,"title":"Three","state":"open"}]`,
 		releases: `[]`,
+		repoID:   42,
 	}
 	srv := httptest.NewServer(w.asana)
 	t.Cleanup(srv.Close)
@@ -246,7 +248,9 @@ func newWorld(t *testing.T) *world {
 		}
 		switch r.URL.Path {
 		case "/repos/o/app":
-			fmt.Fprint(rw, `{"id":42,"full_name":"o/app"}`)
+			fmt.Fprintf(rw, `{"id":%d,"full_name":"o/app"}`, w.repoID)
+		case "/repos/o/old", "/repos/o/old/issues", "/repos/o/old/milestones/1": // GitHub redirects a renamed repository
+			http.Redirect(rw, r, strings.Replace(r.URL.Path, "o/old", "o/app", 1), http.StatusMovedPermanently)
 		case "/repos/o/app/issues":
 			fmt.Fprint(rw, w.issues)
 		case "/repos/o/app/milestones":
@@ -386,7 +390,7 @@ func TestEvents(t *testing.T) {
 		two     = "v1 | Two | done=false status=71 progress=<nil>\n"
 		stale   = `{"number":1,"title":"old","state":"open","open_issues":9,"closed_issues":0}`
 	)
-	single := []string{"/repos/o/app/milestones/1"}
+	single := []string{"/repos/o/app", "/repos/o/app/milestones/1"}
 	full := []string{"/repos/o/app", "/repos/o/app/issues", "/repos/o/app/milestones", "/repos/o/app/releases"}
 	for _, tc := range []struct {
 		name                string
@@ -438,6 +442,52 @@ func TestEvents(t *testing.T) {
 			w.mustRun("event")
 			if w.asana.writes != 0 {
 				t.Errorf("the same event again sent %d writes", w.asana.writes)
+			}
+		})
+	}
+}
+
+// spec: sync-commands / Event command
+// spec: sync-commands / Events that need a full sync
+// spec: planner / Permanent task identity
+func TestEventAfterRename(t *testing.T) {
+	const milestone = `{"number":1,"title":"v1","state":"open"}`
+	for _, tc := range []struct {
+		name, event, action, rest string
+		milestones                string
+	}{
+		{"milestone", "milestone", "edited", `"milestone":` + milestone, `[{"number":1,"title":"v1","state":"open","open_issues":2,"closed_issues":2}]`},
+		{"issue", "issues", "edited", `"issue":{"number":1,"title":"One","state":"open","milestone":` + milestone + `}`, `[{"number":1,"title":"v1","state":"open","open_issues":2,"closed_issues":2}]`},
+		{"milestone gone", "issues", "edited", `"issue":{"number":1,"title":"One","state":"open","milestone":` + milestone + `}`, `[]`},
+		{"release", "release", "published", `"release":{"tag_name":"v9"}`, `[{"number":1,"title":"v1","state":"open","open_issues":2,"closed_issues":2}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Another repository has taken the name.
+			w := newWorld(t)
+			w.mustRun("reconcile")
+			w.repoID, w.milestones = 99, tc.milestones
+			w.event(tc.event, tc.action, tc.rest)
+			code, stdout, stderr, _ := w.run("event")
+			if code != 1 || stdout != "" || !strings.Contains(stderr, "about repository 42, but o/app is now repository 99") {
+				t.Errorf("exit = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+			}
+			if w.asana.writes != 0 {
+				t.Errorf("sent %d writes", w.asana.writes)
+			}
+			w.wantProject(synced)
+
+			// The same repository under a new name.
+			w.repoID = 42
+			payload, err := os.ReadFile(w.env["GITHUB_EVENT_PATH"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(w.env["GITHUB_EVENT_PATH"], bytes.Replace(payload, []byte("o/app"), []byte("o/old"), 1), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			w.mustRun("event")
+			if got := w.asana.String(); !strings.Contains(got, "[Gate] app: v1") {
+				t.Errorf("the gate does not have the new name:\n%s", got)
 			}
 		})
 	}

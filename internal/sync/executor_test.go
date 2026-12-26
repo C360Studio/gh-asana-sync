@@ -14,7 +14,8 @@ import (
 )
 
 // recorder is an Asana that gives what is created the GIDs 501, 502 and so on.
-// It refuses the requests in refuse, keyed by "METHOD path", with the status given.
+// It refuses the requests in refuse, keyed by "METHOD path", with the status given
+// and a message that repeats the token.
 func recorder(t *testing.T, refuse map[string]int) (*asana.Client, *[]string) {
 	t.Helper()
 	var sent []string
@@ -29,7 +30,7 @@ func recorder(t *testing.T, refuse map[string]int) (*asana.Client, *[]string) {
 		if status := refuse[request]; status != 0 {
 			w.Header().Set("Retry-After", "1000") // more than the client waits
 			w.WriteHeader(status)
-			io.WriteString(w, `{"errors":[{"message":"refused"}]}`)
+			io.WriteString(w, `{"errors":[{"message":"refused asana-pat"}]}`)
 			return
 		}
 		if request == "POST /tasks" || request == "POST /projects/2/sections" {
@@ -40,7 +41,7 @@ func recorder(t *testing.T, refuse map[string]int) (*asana.Client, *[]string) {
 		io.WriteString(w, `{"data":{}}`)
 	}))
 	t.Cleanup(srv.Close)
-	return asana.New(srv.URL, "pat"), &sent
+	return asana.New(srv.URL, "asana-pat"), &sent
 }
 
 func task(id, name string) Mutation {
@@ -134,6 +135,9 @@ func TestExecuteFailures(t *testing.T) {
 					t.Errorf("error = %q, want it to contain %q", err, part)
 				}
 			}
+			if strings.Contains(err.Error(), "asana-pat") {
+				t.Errorf("error = %q holds the token", err)
+			}
 			if tc.name == "rejected links" && !errors.Is(err, asana.ErrRejected) {
 				t.Error("the cause is lost")
 			}
@@ -150,20 +154,23 @@ func TestCount(t *testing.T) {
 		keyed("10", "9#milestone:1"), keyed("11", "9#milestone:2"), keyed("20", "9#issue:1"), keyed("21", "9#issue:2"), keyed("22", "9#issue:3"),
 		keyed("23", "9#issue:3"),                                // a copy someone made
 		keyed("30", "99#issue:1"), keyed("31", ""), {GID: "32"}, // not this repository's
+		// Keys the planner ignores.
+		keyed("40", "9#milestone:0"), keyed("41", "9#milestone:abc"), keyed("42", "9#milestone:01"), keyed("43", "9#milestone:-1"),
+		keyed("50", "9#issue:0"), keyed("51", "9#issue:abc"), keyed("52", "9#issue:01"), keyed("53", "9#issue:"), keyed("54", "9#issue:1 "),
 	}}
 	create := func(id, key string) Mutation {
 		return Mutation{Op: CreateTask, ID: id, Fields: &asana.TaskFields{CustomFields: map[string]any{"1": key}}}
 	}
-	gates, issues := Count("1", 9, snap, []Mutation{
+	gates, issues := Count(testConfig(), repo(nil), snap, []Mutation{
 		{Op: CreateSection, ID: "900"},
-		create("new:m", "9#milestone:3"), create("new:i", "9#issue:4"),
+		create("new:m", "9#milestone:3"), create("new:i", "9#issue:4"), create("new:j", "9#issue:5"),
 		{Op: UpdateTask, ID: "20"}, {Op: MoveTask, ID: "20"}, {Op: MoveTask, ID: "21"},
 		{Op: AddDependencies, ID: "11"}, {Op: AddDependencies, ID: "new:m"},
 	})
 	if want := (Counts{Created: 1, Updated: 1, Unchanged: 1}); gates != want {
 		t.Errorf("gates = %+v, want %+v", gates, want)
 	}
-	if want := (Counts{Created: 1, Updated: 2, Unchanged: 1}); issues != want {
+	if want := (Counts{Created: 2, Updated: 2, Unchanged: 1}); issues != want {
 		t.Errorf("issues = %+v, want %+v", issues, want)
 	}
 }

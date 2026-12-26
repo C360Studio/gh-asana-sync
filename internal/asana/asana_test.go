@@ -193,6 +193,8 @@ func TestErrRejected(t *testing.T) {
 		{"bad request", []answer{{400, "", "", false}}, true},
 		{"forbidden", []answer{{403, "", "", false}}, true},
 		{"body broke off", []answer{{404, "", "{", true}}, true},
+		{"token echoed", []answer{{403, "", `{"errors":[{"message":"bad ` + token + `"}]}`, false}}, true},
+		{"rate limit with token", []answer{{429, "121", `{"errors":[{"message":"bad ` + token + `"}]}`, false}}, false},
 		{"rate limit", []answer{{429, "121", "", false}}, false},
 		{"fault", []answer{fault, fault, fault, fault, fault}, false},
 		{"lost connection", []answer{dropped, dropped, dropped, dropped, dropped}, false},
@@ -202,6 +204,12 @@ func TestErrRejected(t *testing.T) {
 		err := newFake(t, tc.answers...).AddDependencies(t.Context(), "1", []string{"2"})
 		if err == nil || errors.Is(err, ErrRejected) != tc.want {
 			t.Errorf("%s: error = %v, rejected = %v, want %v", tc.name, err, !tc.want, tc.want)
+		}
+		// Not in the text, nor in an error that a caller could unwrap.
+		for ; err != nil; err = errors.Unwrap(err) {
+			if strings.Contains(err.Error(), token) {
+				t.Errorf("%s: %q holds the token", tc.name, err)
+			}
 		}
 	}
 }

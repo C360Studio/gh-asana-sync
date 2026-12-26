@@ -101,7 +101,11 @@ func mayExist(err error) error {
 func (c *Client) fail(method, path string, err error) error {
 	name, _, _ := strings.Cut(path, "?") // without the long field list
 	if c.token != "" && strings.Contains(err.Error(), c.token) {
-		err = errors.New(strings.ReplaceAll(err.Error(), c.token, "[token]"))
+		clean := errors.New(strings.ReplaceAll(err.Error(), c.token, "[token]"))
+		if errors.Is(err, ErrRejected) {
+			clean = rejection{clean}
+		}
+		err = clean
 	}
 	return fmt.Errorf("asana: %s %s: %w", method, name, err)
 }
