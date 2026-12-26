@@ -1,6 +1,6 @@
 # Read GitHub milestones, issues and releases
 
-Approved-by:
+Approved-by: Coby Leuschke (2026-12-26) sha256:5eb70e1e4f44
 
 ## Decisions you are making by approving
 

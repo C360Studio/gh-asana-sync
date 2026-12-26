@@ -1,6 +1,6 @@
 # Tasks
 
-- [ ] 0. Owner approves the proposal and design. Hold: OPEN-Q proposal awaits owner approval
+- [x] 0. Owner approves the proposal and design.
 - [ ] 1. `internal/github` types and `ParseEvent`. Premise: no `internal/github` at `5b1ac1f`; `design.md` decisions 2 and 3. Check: table tests over `testdata/events/*.json` cover every listed action, an unlisted action and event, and damaged payloads. Fixtures are GitHub's public example payloads (`octokit/webhooks`, MIT, credited beside them), trimmed; an action with no example is adapted from its nearest one and marked so.
 - [ ] 2. `Client.State`. Premise: decisions 4 to 6. Check: `httptest.Server` tests cover several pages of each list, pull requests left out, drafts left out, the name's spelling, a failure on a later page returning no state, a next link to another host, and cancellation.
 - [ ] 3. `Client.Milestone`. Premise: decision 1. Check: tests cover fresh counts, a missing milestone and a rate limit.
