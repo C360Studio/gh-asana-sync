@@ -9,12 +9,14 @@ import (
 	"io"
 	"os"
 
+	"github.com/C360Studio/gh-asana-sync/internal/asana"
 	"github.com/C360Studio/gh-asana-sync/internal/config"
 )
 
 const usage = `usage: gh-asana-sync <command> [flags]
 
 commands:
+  inspect    print a config for an Asana project, with the IDs to fill in
   validate   check a config file
 `
 
@@ -35,6 +37,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 	switch args[0] {
+	case "inspect":
+		return inspect(args[1:], asana.DefaultBaseURL, os.Getenv("ASANA_PAT"), stdout, stderr)
 	case "validate":
 		return validate(args[1:], stdout, stderr)
 	default:
