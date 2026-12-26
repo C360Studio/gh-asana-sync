@@ -1,6 +1,6 @@
 # Add the review policy, host manifest and merge check
 
-Approved-by:
+Approved-by: Coby Leuschke (2026-12-26) sha256:a13d8a3f92de
 
 ## Decisions you are making by approving
 
