@@ -9,4 +9,4 @@
 - [x] 4.2. Review round 1: reject null, trailing data and items without identity in every reply. Premise: these decode without an error. Check: `TestStateIsAllOrNothing`, `TestStateEmptyRepository`, `TestMilestone`.
 - [x] 4.3. Review round 1: a `milestoned` or `demilestoned` event must name its milestone. Premise: the approved scenario "Issue leaves a milestone". Check: `TestParseEventMilestoneChange`.
 - [x] 4.4. Review round 2: reject a draft in a `published` event, and set only the event's own kind of item. Premise: the draft exemption in the release check suits lists, which drop drafts. Check: `TestParseEventDamaged`, `TestParseEventSetsOnlyItsKind`.
-- [ ] 5. Archive this change after the approving review record. Check: `ateam state spec-check` passes.
+- [x] 5. Archive this change after the approving review record. Check: `ateam state spec-check` passes.
