@@ -87,8 +87,8 @@ func readProject(ctx context.Context, c *asana.Client, gid string) (inspection, 
 }
 
 // writeSkeleton prints a config that syncs nothing and fails validation until
-// its placeholder is replaced. Names are printed with %q because a line break
-// in one would end its comment and become config.
+// its placeholder is replaced. Text from Asana is printed with %q because
+// a line break in it would end its comment and become config.
 func writeSkeleton(w *bytes.Buffer, in inspection) {
 	fmt.Fprintf(w, `# Replace the placeholder, then check the file with: gh-asana-sync validate
 version: 1
@@ -117,7 +117,7 @@ mappings:
 	}
 	fmt.Fprint(w, "# Custom fields and their options:\n")
 	for _, f := range in.CustomFields {
-		fmt.Fprintf(w, "#   %s %q (%s)\n", f.GID, f.Name, f.Type)
+		fmt.Fprintf(w, "#   %s %q (%q)\n", f.GID, f.Name, f.Type)
 		for _, o := range f.EnumOptions {
 			disabled := ""
 			if !o.Enabled {

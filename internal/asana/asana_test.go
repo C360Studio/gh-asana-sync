@@ -22,6 +22,7 @@ type answer struct {
 	status     int
 	retryAfter string
 	body       string
+	cut        bool // the connection breaks after the body
 }
 
 // fake answers requests in the given order and records them.
@@ -63,6 +64,9 @@ func newFake(t *testing.T, answers ...answer) *fake {
 		if a.status == 0 {
 			panic(http.ErrAbortHandler)
 		}
+		if a.cut {
+			w.Header().Set("Content-Length", "50")
+		}
 		if a.retryAfter != "" {
 			w.Header().Set("Retry-After", a.retryAfter)
 		}
@@ -82,10 +86,10 @@ func newFake(t *testing.T, answers ...answer) *fake {
 }
 
 var (
-	okProject = answer{200, "", `{"data":{"gid":"1","name":"P","workspace":{"gid":"9","name":"W"}}}`}
-	created   = answer{201, "", `{"data":{"gid":"77"}}`}
-	limited   = answer{429, "30", `{"errors":[{"message":"slow\n down"}]}`}
-	fault     = answer{503, "", ""}
+	okProject = answer{200, "", `{"data":{"gid":"1","name":"P","workspace":{"gid":"9","name":"W"}}}`, false}
+	created   = answer{201, "", `{"data":{"gid":"77"}}`, false}
+	limited   = answer{429, "30", `{"errors":[{"message":"slow\n down"}]}`, false}
+	fault     = answer{503, "", "", false}
 	dropped   = answer{}
 )
 
@@ -107,24 +111,42 @@ func TestRetries(t *testing.T) {
 	}{
 		{"rate limited read", read, []answer{limited, okProject}, []time.Duration{30 * s}, true, ""},
 		{"rate limited create", createTask, []answer{limited, created}, []time.Duration{30 * s}, true, ""},
-		{"longest allowed wait", read, []answer{{429, "120", ""}, okProject}, []time.Duration{120 * s}, true, ""},
-		{"no wait asked", read, []answer{{429, "0", ""}, okProject}, []time.Duration{0}, true, ""},
-		{"wait too long", read, []answer{{429, "121", ""}}, nil, true, "asked to wait 121 seconds"},
-		{"wait too long to create", createTask, []answer{{429, "121", ""}}, nil, true, "asked to wait 121 seconds"},
-		{"no Retry-After", read, []answer{{429, "", ""}, okProject}, []time.Duration{s}, false, ""},
-		{"unusable Retry-After", read, []answer{{429, "-5", ""}, okProject}, []time.Duration{s}, false, ""},
+		{"longest allowed wait", read, []answer{{429, "120", "", false}, okProject}, []time.Duration{120 * s}, true, ""},
+		{"no wait asked", read, []answer{{429, "0", "", false}, okProject}, []time.Duration{0}, true, ""},
+		{"wait too long", read, []answer{{429, "121", "", false}}, nil, true, "asked to wait 121 seconds"},
+		{"wait too long to create", createTask, []answer{{429, "121", "", false}}, nil, true, "asked to wait 121 seconds"},
+		{"no Retry-After", read, []answer{{429, "", "", false}, okProject}, []time.Duration{s}, false, ""},
+		{"unusable Retry-After", read, []answer{{429, "-5", "", false}, okProject}, []time.Duration{s}, false, ""},
 		{"fault on read", read, []answer{fault, okProject}, []time.Duration{s}, false, ""},
-		{"fault on update", update, []answer{{500, "", ""}, {200, "", ""}}, []time.Duration{s}, false, ""},
+		{"fault on update", update, []answer{{500, "", "", false}, {200, "", `{"data":{}}`, false}}, []time.Duration{s}, false, ""},
 		{"dropped read", read, []answer{dropped, okProject}, []time.Duration{s}, false, ""},
 		{"never recovers", read, []answer{fault, fault, fault, fault, fault}, []time.Duration{s, 2 * s, 4 * s, 8 * s}, false, "gave up after 5 attempts"},
 		{"always limited", createTask, []answer{limited, limited, limited, limited, limited}, []time.Duration{30 * s, 30 * s, 30 * s, 30 * s}, true, "slow down (gave up after 5 attempts)"},
-		{"fault on task create", createTask, []answer{{502, "", ""}}, nil, true, "502 Bad Gateway (it may have been created"},
-		{"fault on section create", createSection, []answer{{500, "", ""}}, nil, true, "it may have been created"},
+		{"fault on task create", createTask, []answer{{502, "", "", false}}, nil, true, "502 Bad Gateway (it may have been created"},
+		{"fault on section create", createSection, []answer{{500, "", "", false}}, nil, true, "it may have been created"},
 		{"dropped create", createTask, []answer{dropped}, nil, true, "it may have been created"},
-		{"unreadable create", createTask, []answer{{201, "", "{"}}, nil, true, "it may have been created"},
-		{"create without GID", createTask, []answer{{201, "", "{}"}}, nil, true, "it may have been created"},
-		{"unreadable read", read, []answer{{200, "", "<html>"}}, nil, true, "unreadable response"},
-		{"redirect", read, []answer{{302, "", ""}}, nil, true, "302 Found"},
+		{"unreadable create", createTask, []answer{{201, "", "{", false}}, nil, true, "it may have been created"},
+		{"create without GID", createTask, []answer{{201, "", "{}", false}}, nil, true, "it may have been created"},
+		{"unreadable read", read, []answer{{200, "", "<html>", false}}, nil, true, "unexpected response"},
+		{"null create", createTask, []answer{{201, "", "null", false}}, nil, true, "it may have been created"},
+		{"create with odd GID", createTask, []answer{{201, "", `{"data":{"gid":"x"}}`, false}}, nil, true, "it may have been created"},
+		{"trailing junk", read, []answer{{200, "", okProject.body + "junk", false}}, nil, true, "unexpected response"},
+		{"update not answered by the API", update, []answer{{200, "", "<html>", false}}, nil, true, "unexpected response"},
+		{"update without data", update, []answer{{200, "", "{}", false}}, nil, true, "unexpected response: no data"},
+		{"cut 429 on read", read, []answer{{429, "30", "{", true}, okProject}, []time.Duration{30 * s}, true, ""},
+		{"cut 429 on update", update, []answer{{429, "30", "{", true}, {200, "", `{"data":{}}`, false}}, []time.Duration{30 * s}, true, ""},
+		{"cut 429 on task create", createTask, []answer{{429, "30", "{", true}, created}, []time.Duration{30 * s}, true, ""},
+		{"cut 429 on section create", createSection, []answer{{429, "30", "{", true}, created}, []time.Duration{30 * s}, true, ""},
+		{"cut 429 with long wait on read", read, []answer{{429, "121", "{", true}}, nil, true, "asked to wait 121 seconds"},
+		{"cut 429 with long wait on create", createTask, []answer{{429, "121", "{", true}}, nil, true, "asked to wait 121 seconds"},
+		{"cut 400 on read", read, []answer{{400, "", "{", true}}, nil, true, "400 Bad Request"},
+		{"cut 400 on create", createTask, []answer{{400, "", "{", true}}, nil, true, "400 Bad Request"},
+		{"cut 503 on read", read, []answer{{503, "", "{", true}, okProject}, []time.Duration{s}, false, ""},
+		{"cut 503 on create", createTask, []answer{{503, "", "{", true}}, nil, true, "503 Service Unavailable (it may have been created"},
+		{"cut answer on read", read, []answer{{200, "", "{", true}, okProject}, []time.Duration{s}, false, ""},
+		{"cut answer on create", createTask, []answer{{201, "", "{", true}}, nil, true, "it may have been created"},
+		{"wait out of range", read, []answer{{429, "99999999999999999999", "", false}}, nil, true, "more than the limit"},
+		{"redirect", read, []answer{{302, "", "", false}}, nil, true, "302 Found"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFake(t, tc.answers...)
@@ -153,7 +175,7 @@ func TestRetries(t *testing.T) {
 
 // spec: asana-client / Safe retries
 func TestRejectedCreateIsNotCalledAmbiguous(t *testing.T) {
-	for _, a := range []answer{{400, "", ""}, {429, "121", ""}} {
+	for _, a := range []answer{{400, "", "", false}, {429, "121", "", false}, {400, "", "{", true}, {429, "121", "{", true}} {
 		_, err := newFake(t, a).CreateTask(t.Context(), "1", "", TaskFields{})
 		if err == nil || strings.Contains(err.Error(), "may have been created") {
 			t.Errorf("status %d: error = %v", a.status, err)
@@ -164,7 +186,7 @@ func TestRejectedCreateIsNotCalledAmbiguous(t *testing.T) {
 // spec: asana-client / Safe retries
 func TestCancelDuringWait(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
-	f := newFake(t, answer{429, "100", ""})
+	f := newFake(t, answer{429, "100", "", false})
 	f.sleep = func(ctx context.Context, d time.Duration) error {
 		cancel()
 		return sleep(ctx, d)
@@ -194,10 +216,39 @@ func TestSleepWaits(t *testing.T) {
 
 // spec: asana-client / Token stays private
 func TestErrorHidesToken(t *testing.T) {
-	_, err := newFake(t, answer{401, "", `{"errors":[{"message":"Not Authorized"}]}`}).Project(t.Context(), "1")
+	_, err := newFake(t, answer{401, "", `{"errors":[{"message":"Not Authorized"}]}`, false}).Project(t.Context(), "1")
 	const want = "asana: GET /projects/1: 401 Unauthorized: Not Authorized"
 	if err == nil || err.Error() != want {
 		t.Errorf("error = %v, want %s", err, want)
+	}
+	for name, a := range map[string]answer{
+		"message":  {401, "", `{"errors":[{"message":"bad ` + token + `"}]}`, false},
+		"too long": {429, "121", `{"errors":[{"message":"bad ` + token + `"}]}`, false},
+		"fault":    {500, "", `{"errors":[{"message":"bad ` + token + `"}]}`, false},
+		"answer":   {200, "", `{"data":{"gid":"` + token + `"}}`, false},
+	} {
+		f := newFake(t, a)
+		_, err := f.CreateSection(t.Context(), "1", "S")
+		if err == nil || strings.Contains(err.Error(), token) {
+			t.Errorf("%s: error = %v", name, err)
+		}
+	}
+	// Go quotes a malformed answer in its own error, and there the status text is Asana's.
+	for _, raw := range []string{"HTTP/1.1 " + token + "\r\n\r\n", "HTTP/1.1 401 " + token + "\r\nContent-Length: 0\r\n\r\n"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			conn, _, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			io.WriteString(conn, raw)
+			conn.Close()
+		}))
+		_, err := New(srv.URL, token).CreateSection(t.Context(), "1", "S")
+		srv.Close()
+		if err == nil || !strings.Contains(err.Error(), "[token]") || strings.Contains(err.Error(), token) {
+			t.Errorf("answer %q: error = %v", raw, err)
+		}
 	}
 	// A line break inside the token cannot be sent.
 	_, _, err = New("http://127.0.0.1:0", "bad\nsecret").send(t.Context(), "GET", "/", nil)
@@ -211,7 +262,7 @@ func page(offset string, items ...string) answer {
 	if offset != "" {
 		next = fmt.Sprintf(`{"offset":%q}`, offset)
 	}
-	return answer{200, "", fmt.Sprintf(`{"data":[%s],"next_page":%s}`, strings.Join(items, ","), next)}
+	return answer{status: 200, body: fmt.Sprintf(`{"data":[%s],"next_page":%s}`, strings.Join(items, ","), next)}
 }
 
 // spec: asana-client / Complete project snapshot
@@ -281,12 +332,12 @@ func TestSnapshot(t *testing.T) {
 
 // spec: asana-client / Complete project snapshot
 func TestSnapshotFailsWhole(t *testing.T) {
-	bad := answer{400, "", `{"errors":[{"message":"truncated"}]}`}
+	bad := answer{400, "", `{"errors":[{"message":"truncated"}]}`, false}
 	for name, answers := range map[string][]answer{
 		"sections":            {bad},
 		"fields":              {page(""), bad},
 		"second page":         {page(""), page(""), page("t2", `{"gid":"30"}`), bad},
-		"answer without data": {page(""), page(""), {200, "", "{}"}},
+		"answer without data": {page(""), page(""), {200, "", "{}", false}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFake(t, answers...)
@@ -297,6 +348,71 @@ func TestSnapshotFailsWhole(t *testing.T) {
 				t.Errorf("%d requests, want %d", len(f.sent()), len(answers))
 			}
 		})
+	}
+}
+
+// spec: asana-client / Complete project snapshot
+func TestSnapshotRejectsBadGIDs(t *testing.T) {
+	const field = `{"custom_field":{"gid":"20","enum_options":[%s]}}`
+	section := func(item string) []answer { return []answer{page("", item)} }
+	setting := func(item string) []answer { return []answer{page(""), page("", item)} }
+	task := func(item string) []answer { return []answer{page(""), page(""), page("", item)} }
+	for name, answers := range map[string][]answer{
+		"null section":           section(`null`),
+		"section":                section(`{"name":"S"}`),
+		"odd section":            section(`{"gid":"1x"}`),
+		"null field":             setting(`{"custom_field":null}`),
+		"option":                 setting(fmt.Sprintf(field, `{"name":"Open"}`)),
+		"later option":           setting(fmt.Sprintf(field, `{"gid":"21"},null`)),
+		"null task":              task(`null`),
+		"odd task":               task(`{"gid":"-3"}`),
+		"dependency":             task(`{"gid":"30","dependencies":[{"gid":"31"},{}]}`),
+		"membership project":     task(`{"gid":"30","memberships":[{"project":null,"section":{"gid":"11"}}]}`),
+		"membership section":     task(`{"gid":"30","memberships":[{"project":{"gid":"1"},"section":{}}]}`),
+		"task field":             task(`{"gid":"30","custom_fields":[{"text_value":"x"}]}`),
+		"unset task field":       task(`{"gid":"30","custom_fields":[{"text_value":null}]}`),
+		"chosen option":          task(`{"gid":"30","custom_fields":[{"gid":"20","enum_value":{}}]}`),
+		"one of several options": task(`{"gid":"30","custom_fields":[{"gid":"20","multi_enum_values":[{"gid":"21"},null]}]}`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFake(t, answers...)
+			s, err := f.Snapshot(t.Context(), "1")
+			if s != nil || err == nil || !strings.Contains(err.Error(), "missing or malformed GID") {
+				t.Errorf("snapshot = %+v, error = %v; want only an error", s, err)
+			}
+			if n := len(f.sent()); n != len(answers) {
+				t.Errorf("%d requests, want %d", n, len(answers))
+			}
+		})
+	}
+}
+
+// spec: asana-client / Complete project snapshot
+func TestSnapshotRejectsPagesThatRepeat(t *testing.T) {
+	noOffset := answer{200, "", `{"data":[],"next_page":{}}`, false}
+	for list, before := range map[string][]answer{
+		"sections": nil,
+		"fields":   {page("")},
+		"tasks":    {page(""), page("")},
+	} {
+		for name, pages := range map[string][]answer{
+			"no offset":       {noOffset},
+			"no later offset": {page("a"), noOffset},
+			"same offset":     {page("a"), page("a")},
+			"cycle":           {page("a"), page("b"), page("a")},
+		} {
+			t.Run(list+" "+name, func(t *testing.T) {
+				answers := slices.Concat(before, pages)
+				f := newFake(t, answers...)
+				s, err := f.Snapshot(t.Context(), "1")
+				if s != nil || err == nil || !strings.Contains(err.Error(), "missing or repeated offset") {
+					t.Errorf("snapshot = %+v, error = %v; want only an error", s, err)
+				}
+				if n := len(f.sent()); n != len(answers) {
+					t.Errorf("%d requests, want %d", n, len(answers))
+				}
+			})
+		}
 	}
 }
 
@@ -355,7 +471,7 @@ func TestLinkAndMoveRepeatAfterFault(t *testing.T) {
 		"remove": func(f *fake) error { return f.RemoveDependencies(t.Context(), "3", []string{"4"}) },
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newFake(t, fault, answer{200, "", `{"data":{}}`})
+			f := newFake(t, fault, answer{200, "", `{"data":{}}`, false})
 			if err := call(f); err != nil {
 				t.Fatal(err)
 			}

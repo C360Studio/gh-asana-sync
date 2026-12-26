@@ -19,7 +19,7 @@ const (
 	projectBody  = `{"data":{"gid":"2","name":"Road \"map\"","workspace":{"gid":"1","name":"Acme"}}}`
 	sectionsBody = `{"data":[{"gid":"3","name":"Next\nversion: 2"},{"gid":"4","name":"Done\u2028version: 2"}],"next_page":null}`
 	fieldsBody   = `{"data":[
-		{"custom_field":{"gid":"5","name":"GitHub <ID>","resource_subtype":"text"}},
+		{"custom_field":{"gid":"5","name":"GitHub <ID>","resource_subtype":"text\u2028"}},
 		{"custom_field":{"gid":"6","name":"Status","resource_subtype":"enum","enum_options":[
 			{"gid":"7","name":"Open","enabled":true},{"gid":"8","name":"Old","enabled":false}]}}],"next_page":null}`
 	emptyBody = `{"data":[],"next_page":null}`
@@ -29,10 +29,15 @@ const (
 // everything else.
 func asanaServer(t *testing.T, sections, fields string) string {
 	t.Helper()
+	return serve(t, map[string]string{
+		"/projects/2": projectBody, "/projects/2/sections": sections, "/projects/2/custom_field_settings": fields,
+	})
+}
+
+func serve(t *testing.T, bodies map[string]string) string {
+	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body := map[string]string{
-			"/projects/2": projectBody, "/projects/2/sections": sections, "/projects/2/custom_field_settings": fields,
-		}[r.URL.Path]
+		body := bodies[r.URL.Path]
 		if body == "" {
 			w.WriteHeader(http.StatusNotFound)
 			body = `{"errors":[{"message":"project: Unknown object: 404"}]}`
@@ -79,8 +84,8 @@ mappings:
 #   3 "Next\nversion: 2"
 #   4 "Done\u2028version: 2"
 # Custom fields and their options:
-#   5 "GitHub <ID>" (text)
-#   6 "Status" (enum)
+#   5 "GitHub <ID>" ("text\u2028")
+#   6 "Status" ("enum")
 #     7 "Open"
 #     8 "Old" (disabled)
 `
@@ -126,7 +131,7 @@ func TestInspectJSON(t *testing.T) {
 	for _, tc := range []struct{ sections, fields, want string }{
 		{sectionsBody, fieldsBody, `{"workspace":{"gid":"1","name":"Acme"},"project":{"gid":"2","name":"Road \"map\""},` +
 			`"sections":[{"gid":"3","name":"Next\nversion: 2"},{"gid":"4","name":"Done\u2028version: 2"}],` +
-			`"custom_fields":[{"gid":"5","name":"GitHub <ID>","type":"text","enum_options":[]},` +
+			`"custom_fields":[{"gid":"5","name":"GitHub <ID>","type":"text\u2028","enum_options":[]},` +
 			`{"gid":"6","name":"Status","type":"enum","enum_options":[{"gid":"7","name":"Open","enabled":true},{"gid":"8","name":"Old","enabled":false}]}]}` + "\n"},
 		{emptyBody, emptyBody, `{"workspace":{"gid":"1","name":"Acme"},"project":{"gid":"2","name":"Road \"map\""},"sections":[],"custom_fields":[]}` + "\n"},
 	} {
@@ -152,7 +157,7 @@ func TestInspectFailures(t *testing.T) {
 		{"--project 2", " \n", 1, "ASANA_PAT is not set"},
 		{"--project 9", "pat", 1, "asana: GET /projects/9: 404 Not Found: project: Unknown object: 404\n"},
 		{"--project 9 --json", "pat", 1, "asana: GET /projects/9: 404 Not Found: project: Unknown object: 404\n"},
-		{"--project 2", "pat", 1, "asana: GET /projects/2/custom_field_settings: response has no data\n"},
+		{"--project 2", "pat", 1, "asana: GET /projects/2/custom_field_settings: unexpected response: no data\n"},
 	} {
 		t.Run(tc.args, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
@@ -166,6 +171,49 @@ func TestInspectFailures(t *testing.T) {
 				t.Errorf("stderr = %q, want prefix %q", stderr.String(), tc.stderr)
 			}
 		})
+	}
+}
+
+// spec: inspect / Inspect failures
+func TestInspectRejectsDamagedAnswers(t *testing.T) {
+	for name, tc := range map[string]struct{ project, sections, fields string }{
+		"empty project":      {`{}`, emptyBody, emptyBody},
+		"null":               {`null`, emptyBody, emptyBody},
+		"project without ID": {`{"data":{"workspace":{"gid":"1"}}}`, emptyBody, emptyBody},
+		"other project":      {`{"data":{"gid":"3","workspace":{"gid":"1"}}}`, emptyBody, emptyBody},
+		"no workspace":       {`{"data":{"gid":"2","workspace":null}}`, emptyBody, emptyBody},
+		"odd workspace ID":   {`{"data":{"gid":"2","workspace":{"gid":"1\nx: 2"}}}`, emptyBody, emptyBody},
+		"null section":       {projectBody, `{"data":[null]}`, emptyBody},
+		"odd section ID":     {projectBody, `{"data":[{"gid":"3\nx"}]}`, emptyBody},
+		"null field":         {projectBody, emptyBody, `{"data":[{"custom_field":null}]}`},
+		"option without ID":  {projectBody, emptyBody, `{"data":[{"custom_field":{"gid":"6","enum_options":[{"name":"Open"}]}}]}`},
+	} {
+		for _, args := range [][]string{{"--project", "2"}, {"--project", "2", "--json"}} {
+			t.Run(name+" "+args[len(args)-1], func(t *testing.T) {
+				var stdout, stderr bytes.Buffer
+				url := serve(t, map[string]string{
+					"/projects/2": tc.project, "/projects/2/sections": tc.sections, "/projects/2/custom_field_settings": tc.fields,
+				})
+				if code := inspect(args, url, "pat", &stdout, &stderr); code != 1 || stdout.Len() > 0 || !strings.Contains(stderr.String(), "unexpected response") {
+					t.Errorf("exit = %d, stdout = %q, stderr = %q", code, stdout.String(), stderr.String())
+				}
+			})
+		}
+	}
+}
+
+// spec: asana-client / Token stays private
+func TestInspectHidesEchoedToken(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		io.WriteString(w, `{"errors":[{"message":"bad header `+r.Header.Get("Authorization")+`"}]}`)
+	}))
+	t.Cleanup(srv.Close)
+	var stdout, stderr bytes.Buffer
+	code := inspect([]string{"--project", "2"}, srv.URL, "2/123:abc", &stdout, &stderr)
+	const want = "asana: GET /projects/2: 401 Unauthorized: bad header Bearer [token]\n"
+	if code != 1 || stdout.Len() > 0 || stderr.String() != want {
+		t.Errorf("exit = %d, stdout = %q, stderr = %q", code, stdout.String(), stderr.String())
 	}
 }
 

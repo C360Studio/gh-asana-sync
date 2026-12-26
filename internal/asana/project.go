@@ -2,7 +2,7 @@ package asana
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"net/http"
 	"net/url"
 )
@@ -66,39 +66,44 @@ type Value struct {
 
 // Project reads a project's name and workspace.
 func (c *Client) Project(ctx context.Context, projectGID string) (Project, error) {
-	var out struct {
-		Data Project `json:"data"`
+	var p Project
+	path := "/projects/" + projectGID
+	if err := c.do(ctx, http.MethodGet, path+"?"+url.Values{"opt_fields": {"name,workspace.name"}}.Encode(), nil, &p); err != nil {
+		return Project{}, err
 	}
-	err := c.do(ctx, http.MethodGet, "/projects/"+projectGID+"?"+url.Values{"opt_fields": {"name,workspace.name"}}.Encode(), nil, &out)
-	return out.Data, err
+	if p.GID != projectGID || !isGID(p.Workspace.GID) {
+		return Project{}, c.fail(http.MethodGet, path, errors.New("unexpected response: not the requested project with its workspace"))
+	}
+	return p, nil
 }
 
 // Sections reads the sections of a project, in order.
 func (c *Client) Sections(ctx context.Context, projectGID string) ([]Ref, error) {
-	return list[Ref](ctx, c, "/projects/"+projectGID+"/sections", "name")
+	return list(ctx, c, "/projects/"+projectGID+"/sections", "name", func(s Ref) (Ref, bool) { return s, isGID(s.GID) })
 }
 
 // CustomFields reads the custom fields in use on a project.
 func (c *Client) CustomFields(ctx context.Context, projectGID string) ([]CustomField, error) {
-	settings, err := list[struct {
+	type setting struct {
 		CustomField struct {
 			CustomField
 			ResourceSubtype string `json:"resource_subtype"`
 		} `json:"custom_field"`
-	}](ctx, c, "/projects/"+projectGID+"/custom_field_settings",
-		"custom_field.name,custom_field.resource_subtype,custom_field.enum_options.name,custom_field.enum_options.enabled")
-	if err != nil {
-		return nil, err
 	}
-	fields := make([]CustomField, len(settings))
-	for i, s := range settings {
-		fields[i] = s.CustomField.CustomField
-		fields[i].Type = s.CustomField.ResourceSubtype
-		if fields[i].EnumOptions == nil {
-			fields[i].EnumOptions = []EnumOption{}
-		}
-	}
-	return fields, nil
+	return list(ctx, c, "/projects/"+projectGID+"/custom_field_settings",
+		"custom_field.name,custom_field.resource_subtype,custom_field.enum_options.name,custom_field.enum_options.enabled",
+		func(s setting) (CustomField, bool) {
+			f := s.CustomField.CustomField
+			f.Type = s.CustomField.ResourceSubtype
+			if f.EnumOptions == nil {
+				f.EnumOptions = []EnumOption{}
+			}
+			ok := isGID(f.GID)
+			for _, o := range f.EnumOptions {
+				ok = ok && isGID(o.GID)
+			}
+			return f, ok
+		})
 }
 
 // Snapshot reads a whole project. It returns nothing on any error: a caller
@@ -123,81 +128,94 @@ const taskFields = "name,notes,completed,due_on,resource_subtype,dependencies," 
 	"memberships.project,memberships.section," +
 	"custom_fields.text_value,custom_fields.number_value,custom_fields.enum_value,custom_fields.multi_enum_values"
 
-func (c *Client) tasks(ctx context.Context, projectGID string) ([]Task, error) {
-	raw, err := list[struct {
-		Ref
-		Notes           string `json:"notes"`
-		Completed       bool   `json:"completed"`
-		DueOn           string `json:"due_on"`
-		ResourceSubtype string `json:"resource_subtype"`
-		Dependencies    []Ref  `json:"dependencies"`
-		Memberships     []struct {
-			Project Ref `json:"project"`
-			Section Ref `json:"section"`
-		} `json:"memberships"`
-		CustomFields []struct {
-			GID             string   `json:"gid"`
-			TextValue       string   `json:"text_value"`
-			NumberValue     *float64 `json:"number_value"`
-			EnumValue       *Ref     `json:"enum_value"`
-			MultiEnumValues []Ref    `json:"multi_enum_values"`
-		} `json:"custom_fields"`
-	}](ctx, c, "/projects/"+projectGID+"/tasks", taskFields)
-	if err != nil {
-		return nil, err
-	}
-	tasks := make([]Task, len(raw))
-	for i, r := range raw {
-		t := Task{
-			GID: r.GID, Name: r.Name, Notes: r.Notes, Completed: r.Completed, DueOn: r.DueOn,
-			ResourceSubtype: r.ResourceSubtype, CustomFields: map[string]Value{},
-		}
-		for _, d := range r.Dependencies {
-			t.DependencyGIDs = append(t.DependencyGIDs, d.GID)
-		}
-		for _, m := range r.Memberships {
-			if m.Project.GID == projectGID {
-				t.SectionGID = m.Section.GID
-			}
-		}
-		for _, f := range r.CustomFields {
-			v := Value{Text: f.TextValue, Number: f.NumberValue}
-			if f.EnumValue != nil {
-				v.OptionGIDs = []string{f.EnumValue.GID}
-			}
-			for _, o := range f.MultiEnumValues {
-				v.OptionGIDs = append(v.OptionGIDs, o.GID)
-			}
-			if v.Text != "" || v.Number != nil || v.OptionGIDs != nil {
-				t.CustomFields[f.GID] = v
-			}
-		}
-		tasks[i] = t
-	}
-	return tasks, nil
+// rawTask is a task as Asana sends it.
+type rawTask struct {
+	Ref
+	Notes           string `json:"notes"`
+	Completed       bool   `json:"completed"`
+	DueOn           string `json:"due_on"`
+	ResourceSubtype string `json:"resource_subtype"`
+	Dependencies    []Ref  `json:"dependencies"`
+	Memberships     []struct {
+		Project Ref  `json:"project"`
+		Section *Ref `json:"section"`
+	} `json:"memberships"`
+	CustomFields []struct {
+		GID             string   `json:"gid"`
+		TextValue       string   `json:"text_value"`
+		NumberValue     *float64 `json:"number_value"`
+		EnumValue       *Ref     `json:"enum_value"`
+		MultiEnumValues []Ref    `json:"multi_enum_values"`
+	} `json:"custom_fields"`
 }
 
-// list reads every page of a collection.
-func list[T any](ctx context.Context, c *Client, path, fields string) ([]T, error) {
+func (c *Client) tasks(ctx context.Context, projectGID string) ([]Task, error) {
+	return list(ctx, c, "/projects/"+projectGID+"/tasks", taskFields, func(r rawTask) (Task, bool) {
+		return r.task(projectGID)
+	})
+}
+
+// task converts r, and reports whether every GID in it is usable.
+func (r rawTask) task(projectGID string) (Task, bool) {
+	t := Task{
+		GID: r.GID, Name: r.Name, Notes: r.Notes, Completed: r.Completed, DueOn: r.DueOn,
+		ResourceSubtype: r.ResourceSubtype, CustomFields: map[string]Value{},
+	}
+	ok := isGID(r.GID)
+	for _, d := range r.Dependencies {
+		ok = ok && isGID(d.GID)
+		t.DependencyGIDs = append(t.DependencyGIDs, d.GID)
+	}
+	for _, m := range r.Memberships {
+		ok = ok && isGID(m.Project.GID) && (m.Section == nil || isGID(m.Section.GID))
+		if m.Project.GID == projectGID && m.Section != nil {
+			t.SectionGID = m.Section.GID
+		}
+	}
+	for _, f := range r.CustomFields {
+		ok = ok && isGID(f.GID)
+		v := Value{Text: f.TextValue, Number: f.NumberValue}
+		options := f.MultiEnumValues
+		if f.EnumValue != nil {
+			options = []Ref{*f.EnumValue}
+		}
+		for _, o := range options {
+			ok = ok && isGID(o.GID)
+			v.OptionGIDs = append(v.OptionGIDs, o.GID)
+		}
+		if v.Text != "" || v.Number != nil || v.OptionGIDs != nil {
+			t.CustomFields[f.GID] = v
+		}
+	}
+	return t, ok
+}
+
+// list reads every page of a collection. convert turns an item into its result
+// and reports whether every GID in it is usable.
+func list[Raw, T any](ctx context.Context, c *Client, path, fields string, convert func(Raw) (T, bool)) ([]T, error) {
 	query := url.Values{"limit": {"100"}, "opt_fields": {fields}}
 	all := []T{}
+	seen := map[string]bool{"": true} // offsets; an empty one would start over
 	for {
-		var page struct {
-			Data     []T `json:"data"`
-			NextPage *struct {
-				Offset string `json:"offset"`
-			} `json:"next_page"`
-		}
-		if err := c.do(ctx, http.MethodGet, path+"?"+query.Encode(), nil, &page); err != nil {
+		var page []Raw
+		next, err := c.request(ctx, http.MethodGet, path+"?"+query.Encode(), nil, &page, true)
+		if err != nil {
 			return nil, err
 		}
-		if page.Data == nil { // not the same as an empty list
-			return nil, fmt.Errorf("asana: GET %s: response has no data", path)
+		for _, raw := range page {
+			item, ok := convert(raw)
+			if !ok {
+				return nil, c.fail(http.MethodGet, path, errors.New("unexpected response: an item has a missing or malformed GID"))
+			}
+			all = append(all, item)
 		}
-		all = append(all, page.Data...)
-		if page.NextPage == nil {
+		if next == nil {
 			return all, nil
 		}
-		query.Set("offset", page.NextPage.Offset)
+		if seen[next.Offset] {
+			return nil, c.fail(http.MethodGet, path, errors.New("unexpected response: the next page has a missing or repeated offset"))
+		}
+		seen[next.Offset] = true
+		query.Set("offset", next.Offset)
 	}
 }
