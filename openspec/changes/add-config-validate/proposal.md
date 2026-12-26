@@ -1,6 +1,6 @@
 # Add the sync config file and its validate command
 
-Approved-by:
+Approved-by: Coby Leuschke (2026-12-26) sha256:b621491080be
 
 ## Decisions you are making by approving
 

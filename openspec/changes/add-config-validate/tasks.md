@@ -1,6 +1,6 @@
 # Tasks
 
-- [ ] 0. Owner approves the proposal and design. Hold: OPEN-Q proposal awaits owner approval
+- [x] 0. Owner approves the proposal and design.
 - [ ] 1. Go module, `/gh-asana-sync` ignore line. Premise: no `go.mod`; `.gitignore:1-37` lacks the binary. Check: `go build ./...` leaves a clean tree and `go list -m all` shows no direct dependency but the YAML library.
 - [ ] 2. `internal/config`: schema, strict loader, validation. Premise: `design.md` decisions 1 to 5. Check: table tests cover valid configs, each missing GID, unknown versions, label collisions, unknown keys and a second document; `ateam mutate` results recorded on the pull request.
 - [ ] 3. `cmd/gh-asana-sync`: subcommand router and `validate`. Premise: decision 6. Check: tests assert exit code, stdout and stderr for valid, invalid, unreadable and misuse cases, with and without `--json`.
