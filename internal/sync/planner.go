@@ -24,8 +24,9 @@ const (
 	maxBlockers = 20
 )
 
-// gateKey matches the correlation key of a gate of any repository.
-var gateKey = regexp.MustCompile(`^\d+#milestone:\d+$`)
+// gateKey matches the correlation key of a gate of any repository. GitHub numbers
+// everything from 1; milestone 0 would stand for issues without a milestone.
+var gateKey = regexp.MustCompile(`^[1-9]\d*#milestone:[1-9]\d*$`)
 
 // Plan returns the changes that bring the project in step with the repository,
 // in the order to make them. It is empty when there is nothing to do.
@@ -121,7 +122,7 @@ func (p *planner) taskNumbers(key func(int) string) []int {
 	var numbers []int
 	for k := range p.tasks {
 		n, err := strconv.Atoi(k[strings.LastIndex(k, ":")+1:])
-		if err == nil && k == key(n) {
+		if err == nil && n > 0 && k == key(n) {
 			numbers = append(numbers, n)
 		}
 	}
@@ -414,7 +415,11 @@ func (p *planner) planLinks() {
 		}
 		room := max(0, min(maxBlockers, linkLimit-others))
 		slices.SortFunc(linked, func(a, b string) int { return cmp.Compare(numbers[a], numbers[b]) })
-		keep := linked[:min(room, len(linked))]
+		keep := linked
+		if p.complete {
+			// Only a full sync sees every link's issue, so only it can choose.
+			keep = linked[:min(room, len(linked))]
+		}
 
 		var add, remove []string
 		for _, id := range blockers[n] {

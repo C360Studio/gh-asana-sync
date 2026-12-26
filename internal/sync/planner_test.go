@@ -705,6 +705,67 @@ func TestPlanLimit(t *testing.T) {
 	})
 }
 
+// An event must not touch links to issues it does not show, even above the cap.
+//
+// spec: planner / Items missing from GitHub
+// spec: planner / Blocking links within Asana's limit
+func TestPlanEventKeepsOtherLinks(t *testing.T) {
+	two := append(v1(), github.Milestone{Number: 2, Title: "v2"})
+	var issues []github.Issue
+	for _, n := range upTo(1, 21) {
+		issues = append(issues, open(n, 1))
+	}
+	snap, _ := sync(t, testConfig(), repo(v1(), issues...), true, emptyProject())
+	g := find(t, snap, "milestone:1")
+	g.DependencyGIDs = append(g.DependencyGIDs, find(t, snap, "issue:21").GID)
+
+	closed := open(3, 1)
+	closed.Closed = true
+	for _, tt := range []struct {
+		name  string
+		event *github.RepoState
+		want  []int
+	}{
+		{"pull request in another milestone", repo(two[1:]), upTo(1, 21)},
+		{"issue in another milestone", repo(two[1:], open(30, 2)), upTo(1, 21)},
+		{"new issue in this milestone", repo(v1(), open(30, 1)), upTo(1, 21)},
+		{"linked issue edited", repo(v1(), open(3, 1, "bug")), upTo(1, 21)},
+		{"linked issue closed", repo(v1(), closed), append([]int{1, 2}, upTo(4, 21)...)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			after, _ := sync(t, testConfig(), tt.event, false, snap)
+			if got, _ := blocking(t, after); !slices.Equal(got, tt.want) {
+				t.Errorf("blocked by %v, want %v", got, tt.want)
+			}
+			after, _ = sync(t, testConfig(), repo(two, issues...), true, after)
+			if got, _ := blocking(t, after); len(got) != 20 {
+				t.Errorf("after a full sync, blocked by %v", got)
+			}
+		})
+	}
+}
+
+// spec: planner / Permanent task identity
+func TestPlanIgnoresMalformedKeys(t *testing.T) {
+	keys := []string{"9#milestone:0", "9#milestone:-1", "9#milestone:01", "9#milestone:", "9#issue:0", "9#issue:-2", "9#issue:+2", "9#issue:x", "9#", "0#milestone:1", "8#milestone:0"}
+	for _, complete := range []bool{true, false} {
+		t.Run(fmt.Sprint("complete ", complete), func(t *testing.T) {
+			snap := emptyProject()
+			for i, k := range keys {
+				snap.Tasks = append(snap.Tasks, asana.Task{GID: fmt.Sprint(5000 + i), Name: k, SectionGID: "100",
+					CustomFields: map[string]asana.Value{"1": {Text: k}}})
+			}
+			after, _ := sync(t, testConfig(), repo(v1(), open(2, 0), open(3, 1)), complete, snap)
+			if !reflect.DeepEqual(after.Tasks[:len(keys)], snap.Tasks) {
+				t.Errorf("tasks changed: %s", dump(after.Tasks[:len(keys)]))
+			}
+			if got := sectionName(after, find(t, after, "issue:2").SectionGID); got != "Backlog" {
+				t.Errorf("issue 2 is in %q; malformed gate keys claimed its section", got)
+			}
+		})
+	}
+}
+
 // spec: planner / Issues that leave
 func TestPlanIssueLeaves(t *testing.T) {
 	cfg := testConfig()
