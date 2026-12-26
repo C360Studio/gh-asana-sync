@@ -1,11 +1,16 @@
 # Plan the Asana changes for a repository
 
-Approved-by: Coby Leuschke (2026-12-26) sha256:5a3f9645220b
+Approved-by:
 
 ## Decisions you are making by approving
 
 Approving accepts the recommended option of each decision unless you name another.
 
+The first three are new. They answer review round 1; the rest are as you approved them on 2026-12-26.
+
+- **New: a "No milestone" section is added when one is needed.** If every section belongs to a milestone, an issue without a milestone has nowhere to go and would stay in, or land in, a milestone's section. The tool then adds one section and uses it. If any other section exists, nothing is added.
+- **New: an issue whose task has no links left does not block its gate, and the run says so.** Asana's limit of 30 also applies to the issue's own task, so people can use it up. Everything else still syncs, another issue takes the free place, and the run prints a warning naming the task. The same warning appears when a gate has no room at all.
+- **New: two settings that write to the same field stop the run.** One would silently overwrite the other. Label settings may still share a field that takes several choices.
 - **A milestone's gate is blocked by at most 20 open issues at once.** Asana allows 30 links per task. Closed issues are unlinked and waiting ones take their place at the next full sync, so with regular full syncs the gate stays blocked until the last issue closes. The spare 10 are for links people add.
 - **Tasks are tied to the repository's permanent number, not its name.** Renaming or moving a repository then changes nothing in Asana. The column that ties them together becomes less readable, and issues #1 and #4 asked for the name. Changing this after the first release would mean converting every task.
 - **Progress suits the field you chose.** A percentage field gets 0.25 and a plain number field gets 25; both read as 25.

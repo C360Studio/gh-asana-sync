@@ -68,7 +68,7 @@ With an issue filter present, each open issue that passes it SHALL have a task w
 
 ### Requirement: Blocking links within Asana's limit
 
-Open issues that pass the filter SHALL block their milestone's gate, at most 20 at a time and never more than 30 dependencies in all, preferring links that exist and then the lowest numbers. The link of an issue known to be closed, no longer passing the filter or no longer in the milestone SHALL be removed. Links people added SHALL be kept.
+Open issues that pass the filter SHALL block their milestone's gate, at most 20 at a time and never more than 30 dependencies in all, preferring links that exist and then the lowest numbers. A plan from an incomplete state SHALL NOT remove a link only because there are more than 20. The link of an issue known to be closed, no longer passing the filter or no longer in the milestone SHALL be removed. Links people added SHALL be kept.
 
 #### Scenario: Large milestone
 - **WHEN** a milestone has 45 open issues
@@ -78,13 +78,29 @@ Open issues that pass the filter SHALL block their milestone's gate, at most 20 
 - **WHEN** one of those 20 closes and a full sync runs
 - **THEN** its link is removed and another open issue's is added
 
+### Requirement: Links at both ends
+
+The planner SHALL count a task's dependencies and the project tasks that depend on it, after the links it removes, and SHALL NOT add a link to a task that has 30. When this keeps an open issue from blocking its gate while the gate has fewer than 20 issue links, or leaves the gate no room, it SHALL return a warning naming the task, and SHALL still plan everything else.
+
+#### Scenario: Issue task without a free link
+- **WHEN** an issue's task already has 30 dependencies and the issue joins a milestone
+- **THEN** the plan moves the task and adds no link to it, and a warning names it
+
+#### Scenario: One link left
+- **WHEN** the task has 29 dependencies instead
+- **THEN** the plan links it, with no warning
+
 ### Requirement: Issues that leave
 
-An issue that no longer passes the filter SHALL stop blocking its gate, and its task SHALL be completed only if the issue has an excluded label. An issue without a milestone SHALL be moved out of a gate's section to the first section that holds no gate. Nothing SHALL be deleted.
+An issue that no longer passes the filter SHALL stop blocking its gate, and its task SHALL be completed only if the issue has an excluded label. An issue without a milestone, or in a full sync one whose milestone has no gate, SHALL be moved out of a gate's section to the first section that holds no gate. When a moved or new task needs such a section and there is none, the plan SHALL create one named `No milestone`. Nothing SHALL be deleted.
 
 #### Scenario: Demilestoned
 - **WHEN** a synced issue leaves its milestone
 - **THEN** the plan removes its link and moves its task to the first section without a gate
+
+#### Scenario: Only milestone sections
+- **WHEN** a synced issue leaves its milestone and every section holds a gate
+- **THEN** the plan creates the section `No milestone` and moves the task there
 
 #### Scenario: Excluded label
 - **WHEN** a synced open issue gets the label `wontfix`, which is excluded
@@ -108,8 +124,12 @@ From a complete state, the planner SHALL complete and unlink the task of an issu
 
 ### Requirement: Field settings are checked first
 
-The planner SHALL return one error and no plan when a configured field is not on the project or has the wrong type, or a configured option does not exist or is disabled. The error SHALL name each one.
+The planner SHALL return one error and no plan when a configured field is not on the project or has the wrong type, or a configured option does not exist or is disabled, or when two settings name the same field. Only `label_fields` entries MAY share a field, if it is a `multi_enum`; their options SHALL be combined. The error SHALL name each one.
 
 #### Scenario: Two wrong settings
 - **WHEN** the status field is not on the project and the progress field is a text field
 - **THEN** the error names both and there is no plan
+
+#### Scenario: URL in the correlation field
+- **WHEN** the URL field and the correlation field are the same
+- **THEN** the error names both settings and there is no plan
