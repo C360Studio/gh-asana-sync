@@ -11,4 +11,4 @@
 - [x] 5. `README.md` and `examples/asana-sync.yaml`. Premise: `event.go:25-29`, `inspect.go` `writeSkeleton`, `config.go`; decisions 4 to 6. Check: `validate` accepts the example; a test compares the workflow in the guide with `specs/action/spec.md`; GitHub accepts its `concurrency` block in a temporary workflow. The warning about live Asana comes before the first step.
 - [x] 6. Open the issue for shared projects in v0.2.0 and name it in the guide, if the owner accepts decision 5.
 - [x] 7. Mutation results on the pull request; `task verify` and `Required` green. No generated checks: the script has a few separate choices, and named examples cover each.
-- [ ] 8. Archive this change after the approving review record. Check: `ateam state spec-check` passes.
+- [x] 8. Archive this change after the approving review record. Check: `ateam state spec-check` passes.
