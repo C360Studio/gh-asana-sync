@@ -9,5 +9,5 @@
 - [x] 4.2. Review round 1: removing the token from an error keeps `ErrRejected`. Premise: `fail` replaced the typed error. Check: `TestErrRejected`, `TestExecuteFailures`.
 - [x] 4.3. Review round 1: the summary counts only tasks the planner takes for the repository's. Premise: `Count` matched key prefixes. Check: `TestCount`.
 - 5. Waived by the owner on 2027-01-02, not done: the check against live Asana. It has no checkbox, so that archiving does not tick it. What stays unproven is in decision 7; #15 covers a simulated Asana.
-- [ ] 6. Mutation results on the pull request; `task verify` and `Required` green.
-- [ ] 7. Archive this change after the approving review record. Check: `ateam state spec-check` passes.
+- [x] 6. Mutation results on the pull request; `task verify` and `Required` green.
+- [x] 7. Archive this change after the approving review record. Check: `ateam state spec-check` passes.
