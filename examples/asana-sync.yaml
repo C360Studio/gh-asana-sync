@@ -9,7 +9,8 @@ asana:
 # Nothing syncs unless it is switched on here.
 filters:
   sync_milestones: true
-  # A published release completes the milestone with the same title as its tag.
+  # A published release completes the milestone whose title equals its tag, ignoring
+  # case and one leading v. Pre-releases do not count. Needs sync_milestones.
   sync_releases: true
   # Leave out to sync no issues; "issues: {}" syncs all of them.
   issues:
@@ -37,7 +38,8 @@ mappings:
     in_progress_label: in progress
     in_progress_option_gid: "1200000000000052"
     closed_option_gid: "1200000000000053"
-  # Single-select or multi-select: GitHub label to option
+  # Single-select or multi-select: GitHub label to option. In a single-select, a
+  # label here replaces an option that someone picked by hand.
   label_fields:
     - custom_field_gid: "1200000000000060"
       labels:

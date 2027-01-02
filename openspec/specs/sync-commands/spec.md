@@ -3,9 +3,7 @@
 ## Purpose
 
 Defines the commands that sync a GitHub repository into an Asana project: what one run changes, what it reports, and how it fails.
-
 ## Requirements
-
 ### Requirement: Changes are made in one pass
 
 The executor SHALL make planned changes one at a time in their order, and SHALL replace each placeholder with the GID that Asana returned for it. It SHALL NOT send a placeholder to Asana.
@@ -32,15 +30,23 @@ The executor SHALL stop at the first change that fails and return the changes al
 
 ### Requirement: Reconcile command
 
-`gh-asana-sync reconcile` SHALL sync the whole repository named by `--repo` or else `GITHUB_REPOSITORY`. A second run with nothing changed on GitHub or in Asana SHALL send no write request.
+`gh-asana-sync reconcile` SHALL sync one whole repository: the one named by `--repo`, or without it the one whose ID is in `GITHUB_REPOSITORY_ID`, or when that is not set either the one named by `GITHUB_REPOSITORY`. A `GITHUB_REPOSITORY_ID` that it needs and that is not a positive whole number SHALL be misuse. A second run with nothing changed on GitHub or in Asana SHALL send no write request.
 
 #### Scenario: Second run
 - **WHEN** `reconcile` runs twice
 - **THEN** the second run only reads, and exits 0
 
 #### Scenario: No repository
-- **WHEN** neither `--repo` nor `GITHUB_REPOSITORY` is set
+- **WHEN** neither `--repo`, `GITHUB_REPOSITORY_ID` nor `GITHUB_REPOSITORY` is set
 - **THEN** it exits 2 and sends no request
+
+#### Scenario: Name taken by another repository
+- **WHEN** `GITHUB_REPOSITORY_ID` is 42 and the name in `GITHUB_REPOSITORY` now belongs to repository 99
+- **THEN** it syncs repository 42, and nothing of repository 99 reaches Asana
+
+#### Scenario: Another repository on purpose
+- **WHEN** `--repo` names a repository and `GITHUB_REPOSITORY_ID` is the ID of another one
+- **THEN** it syncs the repository that `--repo` names
 
 ### Requirement: Event command
 
@@ -109,3 +115,4 @@ The commands SHALL read the Asana token only from `ASANA_PAT`, SHALL send it onl
 #### Scenario: Token in a title
 - **WHEN** an issue's title contains the token
 - **THEN** neither the output nor the summary contains it
+

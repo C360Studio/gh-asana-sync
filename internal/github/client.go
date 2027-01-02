@@ -83,7 +83,7 @@ func (c *Client) state(ctx context.Context, id int64, name string) (*RepoState, 
 		state.Milestones = append(state.Milestones, m.normalize())
 	}
 	for _, r := range releases {
-		if !r.Draft {
+		if !r.isDraft() {
 			state.Releases = append(state.Releases, r.normalize())
 		}
 	}
@@ -124,6 +124,9 @@ func (c *Client) Milestone(ctx context.Context, repoID int64, number int) (*Mile
 	}
 	if m.Number != number {
 		return nil, fmt.Errorf("milestone %d of repository %d: GitHub's reply is about milestone %d", number, repoID, m.Number)
+	}
+	if err := m.check(); err != nil {
+		return nil, fmt.Errorf("milestone %d of repository %d: %w", number, repoID, err)
 	}
 	out := m.normalize()
 	return &out, nil

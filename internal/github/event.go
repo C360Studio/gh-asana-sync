@@ -59,16 +59,14 @@ func ParseEvent(name string, payload []byte) (env EventEnvelope, handled bool, e
 	if err := p.Repository.check(); err != nil {
 		return fail(err)
 	}
-	if p.Milestone != nil {
-		if err := p.Milestone.check(); err != nil {
-			return fail(err)
-		}
-	}
 	var milestone *apiMilestone
 	switch name {
 	case "milestone":
 		if p.Milestone == nil {
 			return fail(errors.New("payload has no milestone"))
+		}
+		if err := p.Milestone.check(); err != nil {
+			return fail(err)
 		}
 		milestone = p.Milestone
 	case "issues":
@@ -78,7 +76,12 @@ func ParseEvent(name string, payload []byte) (env EventEnvelope, handled bool, e
 		if err := p.Issue.check(); err != nil {
 			return fail(err)
 		}
-		if milestone, err = affectedMilestone(p.Action, p.Milestone, p.Issue.Milestone); err != nil {
+		if p.Milestone != nil {
+			if err := p.Milestone.checkNumber(); err != nil {
+				return fail(err)
+			}
+		}
+		if milestone, err = affectedMilestone(p.Action, p.Milestone, p.Issue.Milestone.value); err != nil {
 			return fail(err)
 		}
 		if p.Issue.PullRequest == nil {
@@ -91,7 +94,7 @@ func ParseEvent(name string, payload []byte) (env EventEnvelope, handled bool, e
 		if p.Release == nil {
 			return fail(errors.New("payload has no release"))
 		}
-		if p.Release.Draft {
+		if p.Release.isDraft() {
 			return fail(errors.New("payload says the release is still a draft"))
 		}
 		if err := p.Release.check(); err != nil {

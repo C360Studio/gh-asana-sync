@@ -222,15 +222,22 @@ type world struct {
 	env                          map[string]string // what the commands see
 }
 
+// What GitHub sends with every item, apart from what the tests set.
+const (
+	noDue   = `,"html_url":"u","due_on":null}`
+	bare    = `,"html_url":"u","labels":[]}`
+	release = `,"draft":false,"prerelease":false}`
+)
+
 func newWorld(t *testing.T) *world {
 	t.Helper()
 	w := &world{
 		t:          t,
 		asana:      &fakeAsana{t: t, next: 100, sections: []gidRef{{"90", "Backlog"}}, tasks: map[string]*fakeTask{}},
-		milestones: `[{"number":1,"title":"v1","state":"open","open_issues":2,"closed_issues":2}]`,
-		issues: `[{"number":1,"title":"One","state":"open","milestone":{"number":1}},
-			{"number":2,"title":"Two","state":"open","milestone":{"number":1}},
-			{"number":3,"title":"Three","state":"open"}]`,
+		milestones: `[{"number":1,"title":"v1","state":"open","open_issues":2,"closed_issues":2` + noDue + `]`,
+		issues: `[{"number":1,"title":"One","state":"open","milestone":{"number":1}` + bare + `,
+			{"number":2,"title":"Two","state":"open","milestone":{"number":1}` + bare + `,
+			{"number":3,"title":"Three","state":"open","milestone":null` + bare + `]`,
 		releases: `[]`,
 	}
 	srv := httptest.NewServer(w.asana)
@@ -266,7 +273,7 @@ func newWorld(t *testing.T) *world {
 		}
 		milestones, issues, releases := w.milestones, w.issues, w.releases
 		if id == 99 {
-			milestones, issues, releases = `[{"number":1,"title":"Other","state":"open"}]`, `[]`, `[{"tag_name":"Other"}]`
+			milestones, issues, releases = `[{"number":1,"title":"Other","state":"open","open_issues":0,"closed_issues":0`+noDue+`]`, `[]`, `[{"tag_name":"Other"`+release+`]`
 		}
 		switch rest {
 		case "":
@@ -408,7 +415,7 @@ func TestEvents(t *testing.T) {
 		backlog = "Backlog | Three | done=false status=71 progress=<nil>\n"
 		one     = "v1 | One | done=false status=71 progress=<nil>\n"
 		two     = "v1 | Two | done=false status=71 progress=<nil>\n"
-		stale   = `{"number":1,"title":"old","state":"open","open_issues":9,"closed_issues":0}`
+		stale   = `{"number":1,"title":"old","state":"open","open_issues":9,"closed_issues":0` + noDue
 	)
 	single := []string{"/repositories/42", "/repositories/42/milestones/1"}
 	full := []string{"/repositories/42", "/repositories/42/issues", "/repositories/42/milestones", "/repositories/42/releases"}
@@ -419,32 +426,32 @@ func TestEvents(t *testing.T) {
 		asked               []string
 		want                string
 	}{
-		{"issue closed", "issues", "closed", `"issue":{"number":1,"title":"One","state":"closed","milestone":` + stale + `}`,
+		{"issue closed", "issues", "closed", `"issue":{"number":1,"title":"One","state":"closed","milestone":` + stale + bare,
 			func(w *world) {
-				w.milestones = `[{"number":1,"title":"v1","state":"open","open_issues":1,"closed_issues":3}]`
+				w.milestones = `[{"number":1,"title":"v1","state":"open","open_issues":1,"closed_issues":3` + noDue + `]`
 				w.issues = `[]` // reading these would complete every task
 			}, single, backlog +
 				"v1 | [Gate] app: v1 | done=false status=<nil> progress=0.75 <- Two\n" +
 				"v1 | One | done=true status=72 progress=<nil>\n" + two},
-		{"issue without a milestone", "issues", "edited", `"issue":{"number":3,"title":"Drei","state":"open"}`, nil, nil,
+		{"issue without a milestone", "issues", "edited", `"issue":{"number":3,"title":"Drei","state":"open","milestone":null` + bare, nil, nil,
 			"Backlog | Drei | done=false status=71 progress=<nil>\n" + "v1 | [Gate] app: v1 | done=false status=<nil> progress=0.5 <- One <- Two\n" + one + two},
 		{"milestone renamed", "milestone", "edited", `"milestone":` + stale,
 			func(w *world) {
-				w.milestones = `[{"number":1,"title":"v2","state":"open","open_issues":2,"closed_issues":2}]`
+				w.milestones = `[{"number":1,"title":"v2","state":"open","open_issues":2,"closed_issues":2` + noDue + `]`
 			}, single, backlog +
 				"v2 | [Gate] app: v2 | done=false status=<nil> progress=0.5 <- One <- Two\n" + strings.ReplaceAll(one+two, "v1 |", "v2 |")},
-		{"milestone deleted", "milestone", "deleted", `"milestone":{"number":1,"title":"v1","state":"open","open_issues":0,"closed_issues":0}`,
+		{"milestone deleted", "milestone", "deleted", `"milestone":{"number":1,"title":"v1","state":"open","open_issues":0,"closed_issues":0` + noDue,
 			func(w *world) { w.milestones = `[]` }, nil, backlog +
 				"v1 | [Gate] app: v1 | done=true status=<nil> progress=0 <- One <- Two\n" + one + two},
-		{"milestone gone", "issues", "edited", `"issue":{"number":1,"title":"One","state":"open","milestone":` + stale + `}`,
+		{"milestone gone", "issues", "edited", `"issue":{"number":1,"title":"One","state":"open","milestone":` + stale + bare,
 			func(w *world) {
 				w.milestones = `[]`
-				w.issues = `[{"number":1,"title":"One","state":"open"},{"number":2,"title":"Two","state":"open"},{"number":3,"title":"Three","state":"open"}]`
+				w.issues = strings.ReplaceAll(w.issues, `"milestone":{"number":1}`, `"milestone":null`)
 			}, append(slices.Clone(single), full...),
 			strings.ReplaceAll(one+two, "v1 |", "Backlog |") + backlog +
 				"v1 | [Gate] app: v1 | done=true status=<nil> progress=0.5\n"},
-		{"release", "release", "published", `"release":{"tag_name":"V1"}`,
-			func(w *world) { w.releases = `[{"tag_name":"V1"}]` }, full, strings.Replace(synced, "app: v1 | done=false", "app: v1 | done=true", 1)},
+		{"release", "release", "published", `"release":{"tag_name":"V1"` + release,
+			func(w *world) { w.releases = `[{"tag_name":"V1"` + release + `]` }, full, strings.Replace(synced, "app: v1 | done=false", "app: v1 | done=true", 1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newWorld(t)
@@ -476,9 +483,9 @@ func TestEvents(t *testing.T) {
 // spec: planner / Permanent task identity
 func TestNameTakenByAnother(t *testing.T) {
 	const (
-		milestone = `{"number":1,"title":"v1","state":"open"}`
-		issue     = `"issue":{"number":1,"title":"One","state":"open","milestone":` + milestone + `}`
-		noV1      = `[{"number":2,"title":"v2","state":"closed"}]`
+		milestone = `{"number":1,"title":"v1","state":"open","open_issues":2,"closed_issues":2` + noDue
+		issue     = `"issue":{"number":1,"title":"One","state":"open","milestone":` + milestone + bare
+		noV1      = `[{"number":2,"title":"v2","state":"closed","open_issues":0,"closed_issues":0` + noDue + `]`
 	)
 	for _, tc := range []struct {
 		name, event, action, rest string
@@ -486,13 +493,14 @@ func TestNameTakenByAnother(t *testing.T) {
 		requests                  int
 	}{
 		{name: "reconcile", requests: 4},
-		{name: "release", event: "release", action: "published", rest: `"release":{"tag_name":"v9"}`, requests: 4},
+		{name: "release", event: "release", action: "published", rest: `"release":{"tag_name":"v9"` + release, requests: 4},
 		{name: "milestone", event: "milestone", action: "edited", rest: `"milestone":` + milestone, requests: 2},
 		{name: "issue", event: "issues", action: "edited", rest: issue, requests: 2},
 		{name: "milestone gone", event: "issues", action: "edited", rest: issue, milestones: noV1, requests: 6},
 	} {
 		run := func(t *testing.T, takenAt int) (project string, writes int) {
 			w := newWorld(t)
+			w.env["GITHUB_REPOSITORY_ID"] = "42" // as GitHub Actions sets it, beside the name
 			w.mustRun("reconcile")
 			if tc.milestones != "" {
 				w.milestones = tc.milestones
@@ -513,11 +521,7 @@ func TestNameTakenByAnother(t *testing.T) {
 		if tc.milestones == "" && (want != synced || wantWrites != 0) {
 			t.Fatalf("%s: the project changed without a reason:\n%s", tc.name, want)
 		}
-		first := 1
-		if tc.event == "" {
-			first = 2 // a typed name means whoever has it when the run starts
-		}
-		for at := first; at <= tc.requests; at++ {
+		for at := 1; at <= tc.requests; at++ {
 			t.Run(fmt.Sprintf("%s, request %d", tc.name, at), func(t *testing.T) {
 				got, writes := run(t, at)
 				// The gate follows the repository's new name if that was known in time.
@@ -539,13 +543,70 @@ func TestRenamedRepository(t *testing.T) {
 	w := newWorld(t)
 	w.mustRun("reconcile")
 	w.takenAt = 1 // now o/moved
-	w.event("milestone", "edited", `"milestone":{"number":1,"title":"v1","state":"open"}`)
+	w.event("milestone", "edited", `"milestone":{"number":1,"title":"v1","state":"open","open_issues":2,"closed_issues":2`+noDue)
 	w.mustRun("event")
 	w.wantProject(strings.ReplaceAll(synced, "] app:", "] moved:"))
 
 	w = newWorld(t)
 	w.mustRun("reconcile", "--repo", "o/old") // redirected
 	w.wantProject(synced)
+}
+
+// A typed name wins over the ID of the repository that a workflow runs in.
+//
+// spec: sync-commands / Reconcile command
+func TestTypedRepository(t *testing.T) {
+	for _, id := range []string{"99", "junk"} {
+		w := newWorld(t)
+		w.env["GITHUB_REPOSITORY_ID"], w.env["GITHUB_REPOSITORY"] = id, "other/repo"
+		w.mustRun("reconcile", "--repo", "o/app")
+		w.wantProject(synced)
+	}
+	// Without a name, the ID is enough.
+	w := newWorld(t)
+	w.env["GITHUB_REPOSITORY_ID"], w.env["GITHUB_REPOSITORY"] = "42", ""
+	w.mustRun("reconcile")
+	w.wantProject(synced)
+}
+
+// Nothing may be cleared in Asana because GitHub's data lacks it.
+//
+// spec: github / Incomplete items
+func TestIncompleteData(t *testing.T) {
+	for _, tc := range []struct {
+		name, event, action, rest string // no event is a full sync
+		change                    func(*world)
+		want                      string
+	}{
+		{name: "issue event", event: "issues", action: "edited", rest: `"issue":{"number":1}`, want: "issue 1 has no title"},
+		{name: "issue event without labels", event: "issues", action: "edited",
+			rest: `"issue":{"number":1,"title":"One","html_url":"u","state":"open","milestone":{"number":1}}`, want: "issue 1 has no labels"},
+		{name: "deleted milestone", event: "milestone", action: "deleted", rest: `"milestone":{"number":1}`, want: "milestone 1 has no title"},
+		{name: "milestone read for an event", event: "issues", action: "edited",
+			rest:   `"issue":{"number":1,"title":"One","state":"open","milestone":{"number":1}` + bare,
+			change: func(w *world) { w.milestones = `[{"number":1,"state":"open"}]` }, want: "milestone 1 has no title"},
+		{name: "issue list", change: func(w *world) { w.issues = `[{"number":1}]` }, want: "issue 1 has no title"},
+		{name: "milestone list", change: func(w *world) { w.milestones = `[{"number":1}]` }, want: "milestone 1 has no title"},
+		{name: "release list", change: func(w *world) { w.releases = `[{"tag_name":"v1","draft":false}]` }, want: `release "v1" has no prerelease flag`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			w.mustRun("reconcile")
+			if tc.change != nil {
+				tc.change(w)
+			}
+			command := "reconcile"
+			if tc.event != "" {
+				command = "event"
+				w.event(tc.event, tc.action, tc.rest)
+			}
+			code, stdout, stderr, _ := w.run(command)
+			if code != 1 || stdout != "" || !strings.Contains(stderr, tc.want) || w.asana.writes != 0 {
+				t.Errorf("exit = %d, stdout = %q, stderr = %q, %d writes", code, stdout, stderr, w.asana.writes)
+			}
+			w.wantProject(synced)
+		})
+	}
 }
 
 // spec: sync-commands / Event command
@@ -563,7 +624,7 @@ func TestEventWithoutAccess(t *testing.T) {
 	w := newWorld(t)
 	w.mustRun("reconcile")
 	w.hidden = true
-	w.event("milestone", "edited", `"milestone":{"number":1,"title":"v1","state":"open"}`)
+	w.event("milestone", "edited", `"milestone":{"number":1,"title":"v1","state":"open","open_issues":2,"closed_issues":2`+noDue)
 	code, stdout, stderr, _ := w.run("event")
 	if code != 1 || stdout != "" || !strings.Contains(stderr, "not found") || w.asana.writes != 0 {
 		t.Errorf("exit = %d, stdout = %q, stderr = %q, %d writes", code, stdout, stderr, w.asana.writes)
@@ -604,7 +665,7 @@ func TestFailureHalfway(t *testing.T) {
 // spec: sync-commands / The Asana token stays secret
 func TestWarnings(t *testing.T) {
 	w := newWorld(t)
-	w.issues = `[{"number":1,"title":"` + "```\\n# " + asanaToken + `","state":"open"}]`
+	w.issues = `[{"number":1,"title":"` + "```\\n# " + asanaToken + `","state":"open","milestone":null` + bare + `]`
 	w.mustRun("reconcile")
 	// Someone links the task to 30 others, and then it joins the milestone.
 	for _, task := range w.asana.tasks {
@@ -616,7 +677,7 @@ func TestWarnings(t *testing.T) {
 			}
 		}
 	}
-	w.issues = strings.Replace(w.issues, `"open"`, `"open","milestone":{"number":1}`, 1)
+	w.issues = strings.Replace(w.issues, `"milestone":null`, `"milestone":{"number":1}`, 1)
 	code, _, stderr, summary := w.run("reconcile")
 	if code != 0 || !strings.HasPrefix(stderr, "warning: task ") || strings.Count(stderr, "\n") != 1 || !strings.Contains(stderr, `"`+"```"+`\n# [token]"`) {
 		t.Errorf("exit = %d, stderr = %q", code, stderr)
@@ -661,6 +722,10 @@ func TestSyncStopsEarly(t *testing.T) {
 		stderr        string // its start
 	}{
 		{"no repository", "reconcile", nil, map[string]string{"GITHUB_REPOSITORY": ""}, 2, "--repo is required"},
+		{"empty repository", "reconcile", []string{"--repo", ""}, map[string]string{"GITHUB_REPOSITORY_ID": "42"}, 2, "--repo is required"},
+		{"ID is no number", "reconcile", nil, map[string]string{"GITHUB_REPOSITORY_ID": "o/app"}, 2, "GITHUB_REPOSITORY_ID must be"},
+		{"ID is zero", "reconcile", nil, map[string]string{"GITHUB_REPOSITORY_ID": "0"}, 2, "GITHUB_REPOSITORY_ID must be"},
+		{"ID is negative", "reconcile", nil, map[string]string{"GITHUB_REPOSITORY_ID": "-42"}, 2, "GITHUB_REPOSITORY_ID must be"},
 		{"no event", "event", nil, nil, 2, "GITHUB_EVENT_NAME and GITHUB_EVENT_PATH must be set"},
 		{"extra argument", "reconcile", []string{asanaToken}, nil, 2, `unexpected argument "[token]"`},
 		{"repo on event", "event", []string{"--repo", "o/app"}, nil, 2, "flag provided but not defined"},

@@ -631,6 +631,57 @@ func TestPlanSwitchedOff(t *testing.T) {
 
 // numbers returns the issues that block milestone 1's gate, and how many other
 // tasks do.
+// Field 6 allows one option and field 7 several. No label maps to 62 or 72.
+//
+// spec: planner / Options chosen by hand
+func TestPlanOptionsChosenByHand(t *testing.T) {
+	snap, _ := sync(t, testConfig(), repo(v1(), open(2, 1)), true, emptyProject())
+	f := find(t, snap, "issue:2").CustomFields
+	f["6"], f["7"] = option("62"), option("72")
+	for _, step := range []struct {
+		name           string
+		labels         []string
+		single, listed []string
+	}{
+		{"no mapped label", nil, []string{"62"}, []string{"72"}},
+		{"mapped labels added", []string{"P1", "bug"}, []string{"60"}, []string{"70", "72"}},
+		{"mapped labels removed", nil, nil, []string{"72"}},
+	} {
+		snap, _ = sync(t, testConfig(), repo(v1(), open(2, 1, step.labels...)), false, snap)
+		f := find(t, snap, "issue:2").CustomFields
+		if !slices.Equal(f["6"].OptionGIDs, step.single) || !slices.Equal(f["7"].OptionGIDs, step.listed) {
+			t.Errorf("%s: single %v, list %v", step.name, f["6"], f["7"])
+		}
+	}
+}
+
+// spec: planner / Links made by hand
+func TestPlanLinksMadeByHand(t *testing.T) {
+	two := append(v1(), github.Milestone{Number: 2, Title: "v2"})
+	snap, _ := sync(t, testConfig(), repo(two, open(1, 1)), true, emptyProject())
+	issue := find(t, snap, "issue:1").GID
+	snap.Tasks = append(snap.Tasks, asana.Task{GID: "5000", Name: "Someone's own"})
+	g := find(t, snap, "milestone:2")
+	g.DependencyGIDs = []string{issue, "5000"}
+	for name, tt := range map[string]struct {
+		state    *github.RepoState
+		complete bool
+	}{
+		"full sync":   {repo(two, open(1, 1)), true},
+		"issue event": {repo(v1(), open(1, 1)), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			after, _ := sync(t, testConfig(), tt.state, tt.complete, snap)
+			if got := find(t, after, "milestone:1").DependencyGIDs; !slices.Equal(got, []string{issue}) {
+				t.Errorf("the issue's own gate is blocked by %v", got)
+			}
+			if got := find(t, after, "milestone:2").DependencyGIDs; !slices.Equal(got, []string{"5000"}) {
+				t.Errorf("the other gate is blocked by %v", got)
+			}
+		})
+	}
+}
+
 func blocking(t *testing.T, s *asana.Snapshot) (issues []int, others int) {
 	t.Helper()
 	for _, d := range find(t, s, "milestone:1").DependencyGIDs {

@@ -4,9 +4,9 @@ Syncs the milestones, releases and issues of a GitHub repository into an Asana p
 
 - Each open milestone becomes a milestone in Asana, `[Gate] <repository>: <title>`, in a section of its own, with its due date and progress.
 - Each open issue that passes your filter becomes a task in that section and blocks the milestone until it is closed (at most 20 at a time).
-- A milestone is completed when it is closed on GitHub, or when a release with the same name is published.
+- A milestone is completed when it is closed on GitHub, or when a release whose tag matches its title is published ([the exact rule](#good-to-know)).
 
-Running it again changes only what differs. It deletes nothing in Asana.
+Running it again changes only what differs. It deletes no task and no section, but it does [overwrite some manual changes](#what-the-sync-overwrites).
 
 > [!WARNING]
 > **Nothing has run against live Asana yet.** All tests use a local stand-in written from Asana's documentation. Do a [dry run](#5-preview) first, then make the first real sync into a project that is easy to clean up, such as a new, empty one. Not known yet:
@@ -14,6 +14,14 @@ Running it again changes only what differs. It deletes nothing in Asana.
 > - whether new tasks land in the right section at once, or only on the second run;
 > - whether a run started right after another can create a task twice;
 > - how Asana answers a link that would make two tasks block each other.
+
+## What the sync overwrites
+
+GitHub decides, so the next sync undoes some changes that people make in Asana:
+
+- **Links between synced issues and milestones.** If you make a synced issue block a milestone that it does not belong to on GitHub, the sync removes that link. It also removes links above its limit of 20 issues for each milestone. To block a milestone with something else, use a task that the sync did not create: the sync keeps those links.
+- **The option in a single-select label field.** When the issue has a label that your config maps, that label's option replaces the one you picked. When the label is removed, the field becomes empty, and your choice does not come back. Leave such a field to the sync, or use a multi-select field, where the options that your config does not mention stay.
+- **The other synced values** of its tasks: name, completion, section, a milestone's due date, and the fields that you name in the config.
 
 ## Set up
 
@@ -40,16 +48,38 @@ Create a [personal access token](https://developers.asana.com/docs/personal-acce
 
 ### 3. Write the config
 
-`inspect` only reads Asana. It prints a config to start from and lists the IDs of the project's fields and options. The project's ID is the long number after `/project/` in its address, or after `/0/` in older ones. With Go installed and `ASANA_PAT` set in your shell:
+`inspect` only reads Asana. It prints a config to start from and lists the IDs of the project's fields and options. The project's ID is the long number after `/project/` in its address, or after `/0/` in older ones.
+
+Install the program. With Go:
 
 ```sh
 go install github.com/C360Studio/gh-asana-sync/cmd/gh-asana-sync@v0.1.0
+```
+
+If your shell then cannot find `gh-asana-sync`, add Go's install folder to your `PATH`: the one that `go env GOBIN` prints, or if it prints nothing, `$(go env GOPATH)/bin`.
+
+Without Go, download it from the [releases](https://github.com/C360Studio/gh-asana-sync/releases) into a folder outside your repository. `<system>` is `linux` or `darwin` (macOS), and `<processor>` is `amd64` (Intel, AMD) or `arm64` (ARM, Apple silicon). The last line makes this terminal find it:
+
+```sh
+curl -fLo gh-asana-sync https://github.com/C360Studio/gh-asana-sync/releases/download/v0.1.0/gh-asana-sync_<system>_<processor>
+chmod +x gh-asana-sync
+export PATH="$PWD:$PATH"
+```
+
+Then, in the top folder of your repository and with `ASANA_PAT` set in your shell:
+
+```sh
+mkdir -p .github/workflows
 gh-asana-sync inspect --project <project GID> > .github/asana-sync.yaml
 ```
 
-Without Go, download the program for Linux or macOS from the [releases](https://github.com/C360Studio/gh-asana-sync/releases).
+Fill in the IDs. **The printed config syncs nothing until you switch it on** under `filters`:
 
-Fill in the config. [`examples/asana-sync.yaml`](examples/asana-sync.yaml) shows every setting. Then check it:
+- `sync_milestones: true` syncs milestones.
+- `sync_releases: true` lets releases complete them. It needs `sync_milestones` too.
+- `issues: {}` syncs every issue. Add conditions to sync only some.
+
+[`examples/asana-sync.yaml`](examples/asana-sync.yaml) shows every setting. Then check the config:
 
 ```sh
 gh-asana-sync validate
@@ -57,7 +87,7 @@ gh-asana-sync validate
 
 ### 4. Add the workflow
 
-Save this as `.github/workflows/asana-sync.yml` on the default branch. Replace the number in `group` with your project's ID.
+Save this as `.github/workflows/asana-sync.yml`. Replace the number in `group` with your project's ID. Then commit both files, this one and `.github/asana-sync.yaml`, to the default branch: GitHub and the sync read them from there.
 
 ```yaml
 name: Asana sync
@@ -130,6 +160,7 @@ Used at a release tag, the action downloads that release's program, for Linux an
 
 ## Good to know
 
+- **Which release completes a milestone:** one whose tag equals the milestone's title, ignoring case and one leading `v`. Tag `v1.2.0` completes the milestones `v1.2.0` and `1.2.0`. The release's own name does not count, and neither do drafts and pre-releases. Both `sync_milestones` and `sync_releases` must be on.
 - **Waiting runs:** GitHub keeps at most 100 and cancels the rest, for example after a bulk edit. The daily full sync makes up for them, and for events that arrive out of order.
 - **Several repositories in one Asana project:** GitHub queues runs only within one repository. Two repositories that start at the same moment can each create a section with the same title ([#17](https://github.com/C360Studio/gh-asana-sync/issues/17)). Tasks are not doubled. Do the first syncs one repository at a time, and give each its own daily time. If it happens, move the tasks into one section and delete the other.
 - **Releases published by a workflow:** GitHub starts no workflow for what another one does with `GITHUB_TOKEN`. Such a release syncs with the next full sync.

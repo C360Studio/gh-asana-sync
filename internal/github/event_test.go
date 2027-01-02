@@ -103,13 +103,13 @@ func TestParseEventDamaged(t *testing.T) {
 		{"no action", "issues", `{` + repo + `}`, "no action"},
 		{"no issue", "issues", `{"action":"opened",` + repo + `}`, "no issue"},
 		{"issue without number", "issues", `{"action":"opened","issue":{},` + repo + `}`, "issue has no number"},
-		{"issue milestone without number", "issues", `{"action":"opened","issue":{"number":1,"milestone":{}},` + repo + `}`, "milestone has no number"},
+		{"issue milestone without number", "issues", `{"action":"opened","issue":{"number":1,"title":"T","html_url":"u","state":"open","labels":[],"milestone":{}},` + repo + `}`, "milestone has no number"},
 		{"no milestone", "milestone", `{"action":"closed",` + repo + `}`, "no milestone"},
 		{"milestone without number", "milestone", `{"action":"closed","milestone":{},` + repo + `}`, "milestone has no number"},
 		{"no release", "release", `{"action":"published",` + repo + `}`, "no release"},
-		{"release without tag", "release", `{"action":"published","release":{},` + repo + `}`, "release has no tag"},
-		{"untagged draft", "release", `{"action":"published","release":{"draft":true},` + repo + `}`, "still a draft"},
-		{"tagged draft", "release", `{"action":"published","release":{"tag_name":"v1","draft":true},` + repo + `}`, "still a draft"},
+		{"release without tag", "release", `{"action":"published","release":{"draft":false,"prerelease":false},` + repo + `}`, "release has no tag"},
+		{"untagged draft", "release", `{"action":"published","release":{"draft":true,"prerelease":false},` + repo + `}`, "still a draft"},
+		{"tagged draft", "release", `{"action":"published","release":{"tag_name":"v1","draft":true,"prerelease":false},` + repo + `}`, "still a draft"},
 		{"no repository", "issues", `{"action":"opened","issue":{"number":1}}`, "repository has no name"},
 		{"repository without ID", "issues", `{"action":"opened","issue":{"number":1},"repository":{"full_name":"o/r"}}`, "repository has no ID"},
 	}
@@ -130,10 +130,10 @@ func TestParseEventDamaged(t *testing.T) {
 //
 // spec: github / Webhook event parsing
 func TestParseEventSetsOnlyItsKind(t *testing.T) {
-	const payload = `,"repository":{"id":42,"full_name":"o/r"},"milestone":{"number":7},"issue":{"number":1},"release":{"tag_name":"v1"}}`
+	const payload = `,"repository":{"id":42,"full_name":"o/r"},"milestone":{"number":7` + milestoneRest + `},"issue":{"number":1` + issueRest + `},"release":{"tag_name":"v1"` + releaseRest + `}}`
 	for name, want := range map[string]EventEnvelope{
-		"milestone": {Name: "milestone", Action: "edited", RepoID: 42, Repo: "o/r", Milestone: &Milestone{Number: 7}},
-		"issues":    {Name: "issues", Action: "edited", RepoID: 42, Repo: "o/r", Issue: &Issue{Number: 1}},
+		"milestone": {Name: "milestone", Action: "edited", RepoID: 42, Repo: "o/r", Milestone: &Milestone{Number: 7, Title: "T", URL: "u"}},
+		"issues":    {Name: "issues", Action: "edited", RepoID: 42, Repo: "o/r", Issue: &Issue{Number: 1, Title: "T", URL: "u"}},
 		"release":   {Name: "release", Action: "published", RepoID: 42, Repo: "o/r", Release: &Release{Tag: "v1"}},
 	} {
 		got, handled, err := ParseEvent(name, []byte(`{"action":"`+want.Action+`"`+payload))
@@ -148,6 +148,7 @@ func TestParseEventSetsOnlyItsKind(t *testing.T) {
 //
 // spec: github / Webhook event parsing
 // spec: github / Unhandled events and damaged payloads
+// spec: github / Complete items without a value
 func TestParseEventMilestoneChange(t *testing.T) {
 	const lost = "does not say which milestone"
 	const noNumber = "milestone has no number"
@@ -172,7 +173,7 @@ func TestParseEventMilestoneChange(t *testing.T) {
 		{"milestoned", `{"number":7}`, `{}`, 0, noNumber},
 	}
 	for _, tt := range tests {
-		for kind, extra := range map[string]string{"issue": ``, "pull request": `,"pull_request":{}`} {
+		for kind, extra := range map[string]string{"issue": `,"title":"T","html_url":"u","state":"open","labels":[]`, "pull request": `,"pull_request":{}`} {
 			t.Run(kind+" "+tt.action+" "+tt.changed+" "+tt.current, func(t *testing.T) {
 				payload := `{"action":"` + tt.action + `","repository":{"id":42,"full_name":"o/r"},"milestone":` + tt.changed +
 					`,"issue":{"number":1,"milestone":` + tt.current + extra + `}}`

@@ -3,9 +3,7 @@
 ## Purpose
 
 Defines which changes bring an Asana project in step with a GitHub repository: what gets a task, what blocks what, and what is left alone.
-
 ## Requirements
-
 ### Requirement: Deterministic plan without requests
 
 The planner SHALL turn a config, a GitHub state and an Asana snapshot into an ordered list of changes, without network access. The same input SHALL give the same list. A change SHALL refer to something the plan creates only after the change that creates it. The list SHALL serialize to JSON.
@@ -60,7 +58,7 @@ A gate SHALL be complete when its milestone is closed or, with `sync_releases` o
 
 ### Requirement: Issue tasks
 
-With an issue filter present, each open issue that passes it SHALL have a task with its title, URL, repository option, status and mapped label options, in its milestone's section. A closed issue without a task SHALL NOT get one. A task that exists SHALL keep following its issue. Labels SHALL compare without regard to case, and options no mapping names SHALL be left as they are. Without a filter, issue tasks SHALL be left alone.
+With an issue filter present, each open issue that passes it SHALL have a task with its title, URL, repository option, status and mapped label options, in its milestone's section. A closed issue without a task SHALL NOT get one. A task that exists SHALL keep following its issue. Labels SHALL compare without regard to case. Without a filter, issue tasks SHALL be left alone.
 
 #### Scenario: Label removed
 - **WHEN** an issue loses the only label mapped to its task's option
@@ -72,7 +70,7 @@ With an issue filter present, each open issue that passes it SHALL have a task w
 
 ### Requirement: Blocking links within Asana's limit
 
-Open issues that pass the filter SHALL block their milestone's gate, at most 20 at a time and never more than 30 dependencies in all, preferring links that exist and then the lowest numbers. A plan from an incomplete state SHALL NOT remove a link only because there are more than 20. The link of an issue known to be closed, no longer passing the filter or no longer in the milestone SHALL be removed. Links people added SHALL be kept.
+Open issues that pass the filter SHALL block their milestone's gate, at most 20 at a time and never more than 30 dependencies in all, preferring links that exist and then the lowest numbers. A plan from an incomplete state SHALL NOT remove a link only because there are more than 20. The link of an issue known to be closed, no longer passing the filter or no longer in the milestone SHALL be removed.
 
 #### Scenario: Large milestone
 - **WHEN** a milestone has 45 open issues
@@ -137,4 +135,28 @@ The planner SHALL return one error and no plan when a configured field is not on
 #### Scenario: URL in the correlation field
 - **WHEN** the URL field and the correlation field are the same
 - **THEN** the error names both settings and there is no plan
+
+### Requirement: Options chosen by hand
+
+A single-choice label field SHALL hold the option of a mapped label while the issue has one, whatever was chosen before. It SHALL be emptied when it holds a mapped option and the issue has no label for it. Any other option in it SHALL be left as it is. In a field that allows several options, those that no mapping names SHALL always be left as they are.
+
+#### Scenario: Choice made by hand in a single-choice field
+- **WHEN** someone chooses an option that no mapping names, and the issue then gets a mapped label and loses it again
+- **THEN** the field holds the label's option first and is empty afterwards
+
+#### Scenario: Choice made by hand in a field with several options
+- **WHEN** the same happens in a field that allows several options
+- **THEN** the option chosen by hand stays throughout
+
+### Requirement: Links made by hand
+
+Links between the repository's own issue tasks and gates belong to the sync: they SHALL be kept or removed by the same rules, whoever made them. Every other link SHALL be kept.
+
+#### Scenario: Issue linked by hand to another milestone
+- **WHEN** someone makes the task of an issue in milestone `v1` also block the gate of `v2`
+- **THEN** the next plan that covers the issue removes that link and keeps the one to the gate of `v1`
+
+#### Scenario: Link to someone's own task
+- **WHEN** someone makes a task that the sync did not create block a gate
+- **THEN** no plan removes that link
 
