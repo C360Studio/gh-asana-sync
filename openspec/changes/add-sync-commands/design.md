@@ -69,13 +69,22 @@ Exit codes as today: 0, 1 for a failed run or bad config, 2 for misuse.
 - B: rely on the client and on GitHub's masking. Masking covers neither a local run nor a token that is not stored as a secret.
 
 ### 7. The check against live Asana
-- **A (recommended):** before this pull request merges. The owner runs `inspect`, a dry run, `reconcile`, `reconcile` again, then adds a circle by hand and runs it a third time. This settles section placement, GIDs, name trimming and an empty second plan. Seam: without it, a wrong reading of `memberships` would put every new task in the wrong section until the second run.
-- B: merge on local tests and make it a condition of v0.1.0. #6 can start earlier, but may build on commands that need changes.
+- **A (recommended):** none, neither before this merges nor as a condition of v0.1.0. The owner waived it on 2027-01-02. #15 (v0.2.0) simulates Asana with a servicesim profile and does not gate v0.1.0. Seam: a fault shows at the first real sync and gets its own issue; `--dry-run` shows the plan without writing, but does not test the writes.
+- B: the owner runs `reconcile` twice in an empty project and adds a circle by hand, before the merge. This was the approved plan until the waiver.
+
+Unproven under A, because nothing has run against live Asana:
+- section placement through `memberships`, which Asana's file also marks read-only;
+- whether lists lag behind writes;
+- the answer to a circular link: decision 1 assumes a 4xx;
+- GIDs and name trimming on real projects, and so an empty second plan there.
+
+#15 does not prove these: a simulator built from the documentation repeats our reading of it.
 
 ## Risks / Trade-offs
 
 - Two runs at once can each create the same task. The planner then uses the older one and leaves the other. Seam for #6: one concurrency group per Asana project with `queue: max`, because by default a waiting event run is dropped.
-- If Asana's lists lag behind its writes, a run started right after another could repeat a create. The live check runs twice in a row to look for this.
+- If Asana's lists lag behind its writes, a run started right after another could repeat a create. Nothing has tested this, and #15 cannot (decision 7).
+- If Asana ignores `memberships` at creation, every new task sits in the wrong section until the second run (decision 7).
 - A local run with the wrong `--repo` syncs that repository into the configured project. `--dry-run` shows it.
 
 ## Migration Plan

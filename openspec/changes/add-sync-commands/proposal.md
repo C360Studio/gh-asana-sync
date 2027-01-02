@@ -1,6 +1,6 @@
 # Add the event and reconcile commands
 
-Approved-by: Coby Leuschke (2026-12-26) sha256:06f19fc93228
+Approved-by:
 
 ## Decisions you are making by approving
 
@@ -12,17 +12,18 @@ Approving accepts the recommended option of each decision unless you name anothe
 - **Preview and output.** A preview reads both sides, lists what would change and writes nothing. The normal and the machine-readable output list the changes made, also when a run fails halfway. Warnings do not fail a run.
 - **The run page on GitHub gets a short table:** milestones and issue tasks created, updated and unchanged, with any warnings and errors below it. "Unchanged" counts the repository's other tasks in the project, also in a run for a single event. If the table cannot be written, the run warns but does not fail.
 - **The Asana token is removed from everything the tool prints,** the table on the run page included.
-- **The pull request waits for a check against real Asana before it is merged.** Nothing built so far has been tried there. It needs the steps from you listed below. The alternative is to merge without it and make the check a condition of the v0.1.0 release.
+- **Neither this pull request nor v0.1.0 waits for a check against real Asana.** You waived it on 2027-01-02. The first sync of a real project is then the first time any of this meets Asana, and a fault found there is fixed afterwards. Issue #15 (v0.2.0) adds a simulated Asana and does not hold up v0.1.0 either. The alternative is the earlier plan: you run the check in an empty project before the merge.
 
-## What the live check needs from you
+## What stays unproven
 
-1. A new, empty Asana project used for nothing else, and your words naming it (name and ID) as one the tool may write to.
-2. Three custom fields on it: a text field for the key, a percentage number field for progress, and a single-choice field with the options Open and Closed.
-3. The commands run in your own shell, where `ASANA_PAT` is set. I give you the exact lines and a config file. Please do not send the token to me, in chat or in a file.
-4. The output of those commands. It holds project names and IDs but not the token. Issues and the milestone come from this public repository, which is only read.
-5. One edit by hand in Asana: make an issue's task wait for its own milestone, to see how Asana answers a circle.
+Nothing has run against live Asana; every test uses a local stand-in written from its documentation. Not known:
 
-Afterwards you can delete the project. The tool never deletes anything.
+- whether a new task lands in the section it is created with. If not, it sits in the wrong section until the next run;
+- whether Asana's lists show a change at once. If they lag, a run started right after another can create a task twice;
+- how Asana answers a link that would make two tasks block each other. If it does not refuse it in the way we expect, one bad link can hold up the links after it;
+- whether real names and IDs come back as we expect, so that a second run changes nothing.
+
+The simulated Asana of #15 will not prove these either: it too is built from the documentation. Only a run against a real project does.
 
 ## Why
 
@@ -32,7 +33,7 @@ Issue #5. The clients and the planner exist, but no command uses them yet.
 
 - `gh-asana-sync event` for a single GitHub Actions event, and `gh-asana-sync reconcile` for a whole repository. Both take a config, a preview switch and a machine-readable switch.
 - `internal/sync`: the part that makes the planned changes, in order.
-- A small addition outside the issue's listed files: `internal/asana` tells a refused request from a failed one. If the live check finds a fault in placement or comparison, its fix also lands there or in the planner.
+- A small addition outside the issue's listed files: `internal/asana` tells a refused request from a failed one.
 - No new dependency and no new setting.
 
 ## Not in this change
