@@ -16,7 +16,7 @@ The action SHALL run `event` or `reconcile` as `mode` says. With `auto`, the def
 
 ### Requirement: Input checks
 
-The action SHALL fail before it runs the program when `mode` is not `auto`, `event` or `reconcile`, when `dry_run` is not `true` or `false`, or when `version` is not empty, `latest` or a version tag. It SHALL NOT execute text from an input.
+The action SHALL fail before it runs the program when `mode` is not `auto`, `event` or `reconcile`, when `dry_run` is not `true` or `false`, or when `version` is not empty, `latest` or a version tag as the release capability defines it. It SHALL NOT execute text from an input.
 
 #### Scenario: Mistyped preview
 - **WHEN** `dry_run` is `yes`
@@ -33,6 +33,10 @@ Without `version`, the action SHALL use the release named by its own ref when th
 #### Scenario: Action used at a tag
 - **WHEN** the action is used at `v0.1.0` without `version`
 - **THEN** it downloads the program of release `v0.1.0`
+
+#### Scenario: Build metadata
+- **WHEN** the action is used at `v1.2.3+build.1`, or `version` is `v1.2.3+build.1`
+- **THEN** it downloads the program of release `v1.2.3+build.1` and builds nothing
 
 #### Scenario: Action used at a commit
 - **WHEN** the action is used at a commit SHA without `version`

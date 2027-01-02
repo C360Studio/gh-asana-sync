@@ -33,7 +33,7 @@ GoReleaser's documentation, same day: `--snapshot` uploads nothing; `formats: [b
 ## Decisions
 
 ### 1. Which program runs
-- **A (recommended):** `version` defaults to empty. Then a `github.action_ref` like `v1.2.3` (or `v1.2.3-rc1`) downloads that release, and anything else (branch, SHA, `uses: ./`) builds from `GITHUB_ACTION_PATH` with `setup-go`. `version` can also be `latest` or a tag. Assets have no version in their names (`gh-asana-sync_linux_amd64`), so `latest` needs no API call. The binary is checked against the release's `checksums.txt`. No fallback from a failed download. Seam: pinning a SHA gives exactly that code, for about a minute of build time.
+- **A (recommended):** `version` defaults to empty. Then a `github.action_ref` that is a version tag (decision 7) downloads that release, and anything else (branch, SHA, `uses: ./`) builds from `GITHUB_ACTION_PATH` with `setup-go`. `version` can also be `latest` or a tag. Assets have no version in their names (`gh-asana-sync_linux_amd64`), so `latest` needs no API call. The binary is checked against the release's `checksums.txt`. No fallback from a failed download. Seam: pinning a SHA gives exactly that code, for about a minute of build time.
 - B: default `latest`. Simpler to explain, but a pinned action would run a program that changes under it.
 - C: always build. No download code, but each event run pays for the build and the release binaries go unused.
 
@@ -62,12 +62,17 @@ The checksum catches a broken download, not a release someone tampered with: bot
 - B: hourly. Repairs sooner, at 24 times the minutes and Asana requests.
 
 ### 7. Publishing
-- **A (recommended):** a `v*` tag runs GoReleaser with `contents: write` and publishes. First the workflow checks that the commit is on `main`. A tag such as `v1.0.0-rc1` becomes a prerelease, which `latest` skips.
+- **A (recommended):** a version tag is `v` and a strict Semantic Versioning 2.0.0 version, prerelease and build metadata included. `release.yml` and `action.yml` hold the same pattern, and one test runs both on the same tags. The workflow starts on `v*`, refuses a tag that is no version or not on `main`, then runs GoReleaser with `contents: write` and publishes. GoReleaser alone is no guard: v2.20.7 refuses `vnext` but releases `v1`, `v1.2` and `v01.2.3`. A tag such as `v1.0.0-rc1` becomes a prerelease, which `latest` skips.
 - B: `draft: true`. A second look, but `uses: …@v0.1.0` fails until the draft is published.
 
 ### 8. Checks
-- **A (recommended):** two steps in `Required`: a GoReleaser snapshot with a check of its four binaries and checksums, and `uses: ./` with `mode: event`, the example config and a placeholder token. `pull_request` and `push` are unhandled events, so the program exits before any request. A Go test runs the script from `action.yml` under `bash` with a stub program and a local HTTP server in place of GitHub, and covers modes, inputs, versions and damaged downloads.
+- **A (recommended):** two steps in `Required`: a GoReleaser snapshot, whose four binaries a Go test checks for checksum, system and libraries (decision 9), and `uses: ./` with `mode: event`, the example config and a placeholder token. `pull_request` and `push` are unhandled events, so the program exits before any request. A Go test runs the script from `action.yml` under `bash` with a stub program and a local HTTP server in place of GitHub, and covers modes, inputs, versions and damaged downloads.
 - B: a separate job. Faster, but it blocks nothing until the ruleset changes.
+
+### 9. Libraries the programs need (added in review round 1)
+Issue #6 says "static" for all four. With `CGO_ENABLED=0`, Go still links macOS programs to libSystem, libresolv, CoreFoundation and Security, because Apple supports no static programs (`otool -L` on the snapshot).
+- **A (recommended):** static on Linux; on macOS only libraries under `/usr/lib` and `/System/Library`. CI checks both on the snapshot. Cost: none for users, since these come with macOS.
+- B: no macOS programs in releases. Keeps the word "static", but macOS runners must use a commit and build each time, and people need Go for `inspect`.
 
 `GITHUB_TOKEN` and `/repositories/<id>`: a temporary step on this pull request reads the repository, its issues, milestones and releases, and one milestone, with the example's permissions. The run is linked on the pull request and the step removed. If it fails, work stops and this design comes back.
 
@@ -84,4 +89,7 @@ None: nothing has been released. To undo a release, the owner deletes it, or pub
 
 ## Open Questions
 
-None beyond decisions 1 to 8, each of which needs the owner's ruling; the recommended answer is option A in every case.
+The owner approved decisions 1 to 8 on 2027-01-02 at `sha256:b54c9430fa23`. Review round 1 changed two things, so the new digest needs the owner's ruling:
+
+- **Decision 9, macOS libraries: needs the owner's ruling.** Recommended: A, static on Linux and only macOS's own libraries on macOS. Alternative: B, no macOS programs.
+- **Decision 7, what a version tag is: needs the owner's ruling.** Recommended: A, full versions only, build suffix allowed. Alternative: also allow short tags such as `v1`, which would then need the same change in the action, and could not be told from a moving major tag.

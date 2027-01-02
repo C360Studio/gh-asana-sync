@@ -3,6 +3,9 @@ package action
 
 import (
 	"crypto/sha256"
+	"debug/elf"
+	"debug/macho"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -98,6 +101,8 @@ func use(t *testing.T, r run) result {
 		release, file := filepath.Split(req.URL.Path)
 		if !slices.Contains([]string{
 			"/octo/fork/releases/download/v0.1.0/",
+			"/octo/fork/releases/download/v1.2.3+build.1/",
+			"/octo/fork/releases/download/v1.2.3-rc.1+build.1/",
 			"/octo/fork/releases/latest/download/",
 			"/C360Studio/gh-asana-sync/releases/download/v0.1.0/",
 		}, release) {
@@ -274,7 +279,6 @@ func TestInputs(t *testing.T) {
 
 // spec: action / Program version
 // spec: action / Checked download
-// spec: release / Release build
 func TestVersion(t *testing.T) {
 	t.Parallel()
 	const fork = "/octo/fork/releases/"
@@ -290,6 +294,10 @@ func TestVersion(t *testing.T) {
 		"tag over commit":      {run{ref: "ef8c113", inputs: map[string]string{"version": "v0.1.0"}}, fork + "download/v0.1.0/gh-asana-sync_linux_amd64"},
 		"latest over tag":      {run{ref: "v9.9.9", inputs: map[string]string{"version": "latest"}}, fork + "latest/download/gh-asana-sync_linux_amd64"},
 		"local with a version": {run{local: true, inputs: map[string]string{"version": "v0.1.0"}}, "/C360Studio/gh-asana-sync/releases/download/v0.1.0/gh-asana-sync_linux_amd64"},
+		"used at a build":      {run{ref: "v1.2.3+build.1"}, fork + "download/v1.2.3+build.1/gh-asana-sync_linux_amd64"},
+		"used at an rc build":  {run{ref: "v1.2.3-rc.1+build.1"}, fork + "download/v1.2.3-rc.1+build.1/gh-asana-sync_linux_amd64"},
+		"build over commit":    {run{ref: "ef8c113", inputs: map[string]string{"version": "v1.2.3+build.1"}}, fork + "download/v1.2.3+build.1/gh-asana-sync_linux_amd64"},
+		"rc build over commit": {run{ref: "ef8c113", inputs: map[string]string{"version": "v1.2.3-rc.1+build.1"}}, fork + "download/v1.2.3-rc.1+build.1/gh-asana-sync_linux_amd64"},
 		"Linux on ARM":         {run{ref: "v0.1.0", system: "Linux/ARM64"}, fork + "download/v0.1.0/gh-asana-sync_linux_arm64"},
 		"macOS on Intel":       {run{ref: "v0.1.0", system: "macOS/X64"}, fork + "download/v0.1.0/gh-asana-sync_darwin_amd64"},
 		"macOS on ARM":         {run{ref: "v0.1.0", system: "macOS/ARM64"}, fork + "download/v0.1.0/gh-asana-sync_darwin_arm64"},
@@ -316,6 +324,7 @@ func TestVersion(t *testing.T) {
 		"damaged":            {run{ref: "v0.1.0", badSum: true}, "the checksum of"},
 		"no checksum":        {run{ref: "v0.1.0", noSum: true}, "the checksum of"},
 		"missing release":    {run{ref: "v0.2.0"}, "could not download"},
+		"missing build":      {run{ref: "v0.1.0+build.2"}, "could not download"},
 		"missing prerelease": {run{inputs: map[string]string{"version": "v0.1.0-rc1"}}, "could not download"},
 		"unknown system":     {run{ref: "v0.1.0", system: "Windows/X64"}, "releases have no program for"},
 	} {
@@ -326,6 +335,165 @@ func TestVersion(t *testing.T) {
 				t.Errorf("got %+v, want the error %q and nothing run or built", got, tt.want)
 			}
 		})
+	}
+}
+
+// versionTags are examples from semver.org and near misses.
+var versionTags = map[string]bool{
+	"v0.1.0": true, "v1.2.3": true, "v10.20.30": true, "v1.2.3-rc1": true, "v1.2.3-rc.1": true, "v1.0.0-0.3.7": true,
+	"v1.0.0-alpha-a.b-c": true, "v1.0.0-0A.is.legal": true, "v1.2.3+build.1": true, "v1.2.3-rc.1+build.1": true,
+	"v1.1.2+meta-valid": true, "v1.0.0+0.build.1-rc.10000": true,
+	"vnext": false, "v1": false, "v1.2": false, "1.2.3": false, "xv1.2.3": false, "v1.2.3.4": false, "v1.2.3x": false,
+	"v01.2.3": false, "v1.02.3": false, "v1.2.03": false, "v1.2.3-": false, "v1.2.3-01": false, "v1.2.3-a..b": false,
+	"v1.2.3+": false, "v1.2.3+a+b": false, "v1.2.3+a..b": false, "v1.2.3-rc_1": false, "v1.2.3+b_1": false,
+}
+
+// The action and the release workflow must agree on what a version tag is.
+// spec: action / Program version
+// spec: action / Input checks
+// spec: release / Release on a version tag
+func TestVersionTags(t *testing.T) {
+	t.Parallel()
+	for tag, valid := range versionTags {
+		t.Run(tag, func(t *testing.T) {
+			t.Parallel()
+			if got := use(t, run{ref: tag}); got.built == valid {
+				t.Errorf("used at the tag: built from source is %v", got.built)
+			}
+			got := use(t, run{inputs: map[string]string{"version": tag}})
+			if refused := strings.Contains(got.output, "version must be"); got.built || refused == valid {
+				t.Errorf("as version: built is %v, refused is %v", got.built, refused)
+			}
+			if out, ok := checkTag(t, tag, true); ok != valid {
+				t.Errorf("release workflow: accepted is %v\n%s", ok, out)
+			}
+		})
+	}
+	t.Run("not on main", func(t *testing.T) {
+		t.Parallel()
+		if out, ok := checkTag(t, "v1.2.3", false); ok || !strings.Contains(out, "is not on main") {
+			t.Errorf("accepted is %v\n%s", ok, out)
+		}
+	})
+}
+
+// checkTag runs the tag check of the release workflow in a new repository.
+func checkTag(t *testing.T, tag string, onMain bool) (output string, ok bool) {
+	t.Helper()
+	data, err := os.ReadFile(".github/workflows/release.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w struct {
+		Jobs map[string]struct {
+			Steps []struct{ Name, Run, Uses string }
+		}
+	}
+	if err := yaml.Unmarshal(data, &w); err != nil {
+		t.Fatal(err)
+	}
+	steps := w.Jobs["release"].Steps
+	if len(steps) != 4 || steps[1].Name != "Check the tag" || !strings.HasPrefix(steps[3].Uses, "goreleaser/") {
+		t.Fatalf("steps %+v, want the tag checked before the release", steps)
+	}
+	dir := t.TempDir()
+	setup := "git init -q . && git commit -q --allow-empty -m one && git update-ref refs/remotes/origin/main HEAD"
+	if !onMain {
+		setup += " && git commit -q --allow-empty -m two"
+	}
+	for _, script := range []string{setup, steps[1].Run} {
+		cmd := exec.Command("bash", "--noprofile", "--norc", "-e", "-c", script)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GITHUB_REF_NAME="+tag, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
+			"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
+		out, err := cmd.CombinedOutput()
+		if output, ok = string(out), err == nil; !ok && script == setup {
+			t.Fatalf("setup: %s", out)
+		}
+	}
+	return output, ok
+}
+
+// CI runs this on what GoReleaser built.
+// spec: release / Release build
+func TestReleaseFiles(t *testing.T) {
+	t.Parallel()
+	dist := os.Getenv("RELEASE_FILES")
+	if dist == "" {
+		t.Skip("RELEASE_FILES does not name a GoReleaser dist directory")
+	}
+	sums, err := os.ReadFile(filepath.Join(dist, "checksums.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dist, "artifacts.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var artifacts []struct{ Name, Path string }
+	if err := json.Unmarshal(data, &artifacts); err != nil {
+		t.Fatal(err)
+	}
+	paths := map[string]string{}
+	for _, a := range artifacts {
+		paths[a.Name] = filepath.Join(dist, strings.TrimPrefix(a.Path, "dist/"))
+	}
+
+	var names []string
+	for line := range strings.Lines(string(sums)) {
+		sum, name, _ := strings.Cut(strings.TrimSpace(line), "  ")
+		names = append(names, name)
+		program, err := os.ReadFile(paths[name])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprintf("%x", sha256.Sum256(program)); got != sum {
+			t.Errorf("%s: checksum %s, want %s", name, got, sum)
+		}
+	}
+	slices.Sort(names)
+	if want := []string{"gh-asana-sync_darwin_amd64", "gh-asana-sync_darwin_arm64", "gh-asana-sync_linux_amd64", "gh-asana-sync_linux_arm64"}; !slices.Equal(names, want) {
+		t.Fatalf("the release holds %q, want %q", names, want)
+	}
+
+	for name, machine := range map[string]elf.Machine{
+		"gh-asana-sync_linux_amd64": elf.EM_X86_64, "gh-asana-sync_linux_arm64": elf.EM_AARCH64,
+	} {
+		f, err := elf.Open(paths[name])
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if f.Machine != machine {
+			t.Errorf("%s is for %v", name, f.Machine)
+		}
+		for _, p := range f.Progs {
+			if p.Type == elf.PT_INTERP || p.Type == elf.PT_DYNAMIC {
+				t.Errorf("%s is not static: it has a %v segment", name, p.Type)
+			}
+		}
+	}
+	for name, cpu := range map[string]macho.Cpu{
+		"gh-asana-sync_darwin_amd64": macho.CpuAmd64, "gh-asana-sync_darwin_arm64": macho.CpuArm64,
+	} {
+		f, err := macho.Open(paths[name])
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if f.Cpu != cpu {
+			t.Errorf("%s is for %v", name, f.Cpu)
+		}
+		libs, err := f.ImportedLibraries()
+		if err != nil || len(libs) == 0 {
+			t.Fatalf("%s: libraries %q, %v", name, libs, err)
+		}
+		for _, lib := range libs {
+			// Both folders are part of macOS.
+			if !strings.HasPrefix(lib, "/usr/lib/") && !strings.HasPrefix(lib, "/System/Library/") {
+				t.Errorf("%s needs %s, which is not part of macOS", name, lib)
+			}
+		}
 	}
 }
 
