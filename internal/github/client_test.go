@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -59,6 +60,14 @@ func fakeGitHub(t *testing.T, replies map[string]string) *Client {
 	return &Client{BaseURL: srv.URL, Token: "secret"}
 }
 
+// What completes an issue or a milestone that has a number, and a release that
+// has a tag.
+const (
+	issueRest     = `,"title":"T","html_url":"u","state":"open","labels":[],"milestone":null`
+	milestoneRest = `,"title":"T","html_url":"u","state":"open","due_on":null,"open_issues":0,"closed_issues":0`
+	releaseRest   = `,"draft":false,"prerelease":false`
+)
+
 func snapshotReplies() map[string]string {
 	return map[string]string{
 		"/repos/octocat/hello-world": `{"id":42,"full_name":"octocat/Hello-World"}`,
@@ -68,9 +77,9 @@ func snapshotReplies() map[string]string {
 		"/repositories/42/issues?page=2":     `[{"number":3,"title":"PR","state":"closed","pull_request":{"url":"x"}}]`,
 		"/repositories/42/issues?page=3":     `[{"number":4,"title":"Four","html_url":"u4","state":"open","labels":[],"milestone":null}]`,
 		"/repositories/42/milestones":        `[{"number":7,"title":"v1","html_url":"m7","state":"open","due_on":"2026-01-31T08:00:00Z","open_issues":2,"closed_issues":3}]`,
-		"/repositories/42/milestones?page=2": `[{"number":8,"title":"v2","html_url":"m8","state":"closed","due_on":null}]`,
-		"/repositories/42/releases":          `[{"tag_name":"v3","draft":true},{"tag_name":"v2-rc1","name":"RC","html_url":"r2","prerelease":true}]`,
-		"/repositories/42/releases?page=2":   `[{"tag_name":"v1","name":"First","html_url":"r1"}]`,
+		"/repositories/42/milestones?page=2": `[{"number":8,"title":"v2","html_url":"m8","state":"closed","due_on":null,"open_issues":0,"closed_issues":0}]`,
+		"/repositories/42/releases":          `[{"tag_name":"v3","draft":true,"prerelease":false},{"tag_name":"v2-rc1","name":"RC","html_url":"r2","draft":false,"prerelease":true}]`,
+		"/repositories/42/releases?page=2":   `[{"tag_name":"v1","name":"First","html_url":"r1","draft":false,"prerelease":false}]`,
 	}
 }
 
@@ -122,10 +131,10 @@ func TestStateIsAllOrNothing(t *testing.T) {
 	const base = "/repositories/42"
 	for path, reply := range map[string]string{
 		"/repos/octocat/hello-world": `{"id":42,"full_name":"octocat/Hello-World"}junk`,
-		base + "/issues":             `[{"number":1},{"title":"no number","pull_request":{}}]`,
-		base + "/issues?page=2":      `[{"number":1,"milestone":{"title":"no number"}}]`,
-		base + "/milestones?page=2":  `[{"number":-1}]`,
-		base + "/releases?page=2":    `[{"tag_name":"v1"},{"name":"no tag"}]`,
+		base + "/issues":             `[{"number":1` + issueRest + `},{"title":"no number","pull_request":{}}]`,
+		base + "/issues?page=2":      `[{"number":1,"title":"T","html_url":"u","state":"open","labels":[],"milestone":{"title":"no number"}}]`,
+		base + "/milestones?page=2":  `[{"number":-1` + milestoneRest + `}]`,
+		base + "/releases?page=2":    `[{"tag_name":"v1"` + releaseRest + `},{"name":"no tag"` + releaseRest + `}]`,
 	} {
 		t.Run(path+" "+reply, func(t *testing.T) {
 			replies := snapshotReplies()
@@ -152,7 +161,7 @@ func TestStateEmptyRepository(t *testing.T) {
 		"/repos/o/r":                  `{"id":42,"full_name":"o/r"}`,
 		"/repositories/42/issues":     `[]`,
 		"/repositories/42/milestones": ` [ ] `,
-		"/repositories/42/releases":   `[{"tag_name":"","draft":true}]`, // a draft may lack a tag
+		"/repositories/42/releases":   `[{"tag_name":"","draft":true,"prerelease":false}]`, // a draft may lack a tag
 	}).State(context.Background(), "o/r")
 	if want := (&RepoState{RepoID: 42, Repo: "o/r"}); err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, %v; want %+v", got, err, want)
@@ -164,9 +173,9 @@ func TestStateEmptyRepository(t *testing.T) {
 // spec: github / Complete repository snapshot
 func TestNextPageLink(t *testing.T) {
 	rows := map[string][2]string{
-		"issues":     {`[{"number":1}]`, `[{"number":2}]`},
-		"milestones": {`[{"number":1}]`, `[{"number":2}]`},
-		"releases":   {`[{"tag_name":"1"}]`, `[{"tag_name":"2"}]`},
+		"issues":     {`[{"number":1` + issueRest + `}]`, `[{"number":2` + issueRest + `}]`},
+		"milestones": {`[{"number":1` + milestoneRest + `}]`, `[{"number":2` + milestoneRest + `}]`},
+		"releases":   {`[{"tag_name":"1"` + releaseRest + `}]`, `[{"tag_name":"2"` + releaseRest + `}]`},
 	}
 	for desc, links := range map[string][]string{
 		"one field":        {`<?page=9>; rel="last", <?page=2>; rel="next"`},
@@ -198,8 +207,8 @@ func TestNextPageLink(t *testing.T) {
 			got, err := (&Client{BaseURL: srv.URL}).State(context.Background(), "o/r")
 			want := &RepoState{
 				RepoID: 42, Repo: "o/r",
-				Issues:     []Issue{{Number: 1}, {Number: 2}},
-				Milestones: []Milestone{{Number: 1}, {Number: 2}},
+				Issues:     []Issue{{Number: 1, Title: "T", URL: "u"}, {Number: 2, Title: "T", URL: "u"}},
+				Milestones: []Milestone{{Number: 1, Title: "T", URL: "u"}, {Number: 2, Title: "T", URL: "u"}},
 				Releases:   []Release{{Tag: "1"}, {Tag: "2"}},
 			}
 			if err != nil || !reflect.DeepEqual(got, want) {
@@ -212,7 +221,7 @@ func TestNextPageLink(t *testing.T) {
 // spec: github / Current milestone counts
 func TestMilestone(t *testing.T) {
 	c := fakeGitHub(t, map[string]string{
-		"/repositories/42/milestones/7": `{"number":7,"title":"v1","html_url":"m7","state":"open","open_issues":0,"closed_issues":1}`,
+		"/repositories/42/milestones/7": `{"number":7,"title":"v1","html_url":"m7","state":"open","due_on":null,"open_issues":0,"closed_issues":1}`,
 		"/repositories/42/milestones/8": "404",
 		"/repositories/42/milestones/9": "500",
 	})
@@ -227,10 +236,103 @@ func TestMilestone(t *testing.T) {
 	if got, err := c.Milestone(context.Background(), 42, 9); err == nil || errors.Is(err, ErrNotFound) || got != nil {
 		t.Errorf("server error: got %+v, %v; want an error other than ErrNotFound", got, err)
 	}
-	for _, reply := range []string{`null`, `{}`, ``, `{"number":7}junk`, `{"number":8}`} {
+	for _, reply := range []string{`null`, `{}`, ``, `{"number":7` + milestoneRest + `}junk`, `{"number":8` + milestoneRest + `}`} {
 		c := fakeGitHub(t, map[string]string{"/repositories/42/milestones/7": reply})
 		if got, err := c.Milestone(context.Background(), 42, 7); err == nil || errors.Is(err, ErrNotFound) || got != nil {
 			t.Errorf("reply %q: got %+v, %v; want an error other than ErrNotFound", reply, got, err)
+		}
+	}
+}
+
+// Each field the sync uses is taken out of a complete item, set to null, or
+// damaged, wherever GitHub sends such an item.
+//
+// spec: github / Incomplete items
+// spec: github / Complete items without a value
+func TestIncompleteItems(t *testing.T) {
+	const base = "/repositories/42"
+	listed := func(path string) func(*testing.T, string) error {
+		return func(t *testing.T, item string) error {
+			replies := snapshotReplies()
+			replies[path] = "[" + item + "]"
+			got, err := fakeGitHub(t, replies).State(t.Context(), "octocat/hello-world")
+			if (got == nil) != (err != nil) {
+				t.Errorf("got %+v with error %v", got, err)
+			}
+			return err
+		}
+	}
+	event := func(name, action, key string) func(*testing.T, string) error {
+		return func(t *testing.T, item string) error {
+			env, handled, err := ParseEvent(name, []byte(`{"action":"`+action+`","repository":{"id":42,"full_name":"o/r"},"`+key+`":`+item+`}`))
+			if handled == (err != nil) || err != nil && env != (EventEnvelope{}) {
+				t.Errorf("got %+v, %v with error %v", env, handled, err)
+			}
+			return err
+		}
+	}
+	single := func(t *testing.T, item string) error {
+		got, err := fakeGitHub(t, map[string]string{base + "/milestones/7": item}).Milestone(t.Context(), 42, 7)
+		if (got == nil) != (err != nil) {
+			t.Errorf("got %+v with error %v", got, err)
+		}
+		return err
+	}
+	const gone = "" // the field is left out
+	for _, kind := range []struct {
+		name     string
+		complete map[string]string // JSON of each field the sync uses
+		nullable string            // the field that may be null
+		damaged  [][2]string       // other values that must fail
+		read     map[string]func(*testing.T, string) error
+	}{
+		{"issue", map[string]string{"number": `7`, "title": `"T"`, "html_url": `"u"`, "state": `"open"`, "labels": `[]`, "milestone": `{"number":1}`}, "milestone",
+			[][2]string{{"title", `""`}, {"state", `"OPEN"`}, {"labels", `[{"name":"bug"},{}]`}},
+			map[string]func(*testing.T, string) error{"list": listed(base + "/issues"), "event": event("issues", "edited", "issue")}},
+		{"milestone", map[string]string{"number": `7`, "title": `"T"`, "html_url": `"u"`, "state": `"open"`, "due_on": `"2026-01-31T08:00:00Z"`, "open_issues": `0`, "closed_issues": `0`}, "due_on",
+			[][2]string{{"title", `""`}, {"state", `"OPEN"`}},
+			map[string]func(*testing.T, string) error{"list": listed(base + "/milestones"), "single": single,
+				"event": event("milestone", "edited", "milestone"), "deleted event": event("milestone", "deleted", "milestone")}},
+		{"release", map[string]string{"tag_name": `"v1"`, "draft": `false`, "prerelease": `false`}, "", nil,
+			map[string]func(*testing.T, string) error{"list": listed(base + "/releases"), "event": event("release", "published", "release")}},
+	} {
+		with := func(field, value string) string {
+			var parts []string
+			for k, v := range kind.complete {
+				if k == field {
+					v = value
+				}
+				if v != gone {
+					parts = append(parts, fmt.Sprintf("%q:%s", k, v))
+				}
+			}
+			return "{" + strings.Join(parts, ",") + "}"
+		}
+		for where, read := range kind.read {
+			t.Run(kind.name+" "+where, func(t *testing.T) {
+				if err := read(t, with("", "")); err != nil {
+					t.Errorf("complete: %v", err)
+				}
+				bad := slices.Clone(kind.damaged)
+				for field := range kind.complete {
+					bad = append(bad, [2]string{field, gone})
+					if field != kind.nullable {
+						bad = append(bad, [2]string{field, "null"})
+					} else if err := read(t, with(field, "null")); err != nil {
+						t.Errorf("%s is null: %v", field, err)
+					}
+				}
+				for _, b := range bad {
+					// The message names the field in its own words.
+					name := strings.NewReplacer("tag_name", "tag", "labels", "label").Replace(b[0])
+					if b[0] == "number" && where == "single" {
+						name = "milestone 0" // not the one that was asked for
+					}
+					if err := read(t, with(b[0], b[1])); err == nil || !strings.Contains(err.Error(), name) {
+						t.Errorf("%s = %q: err = %v; want one that names it", b[0], b[1], err)
+					}
+				}
+			})
 		}
 	}
 }

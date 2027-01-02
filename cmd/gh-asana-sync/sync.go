@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/C360Studio/gh-asana-sync/internal/asana"
@@ -38,20 +39,38 @@ func syncProject(command string, args []string, asanaURL string, getenv func(str
 	asJSON := fs.Bool("json", false, "print the result as JSON")
 	var repo string
 	if command == "reconcile" {
-		fs.StringVar(&repo, "repo", getenv("GITHUB_REPOSITORY"), "repository to sync, as owner/name")
+		fs.StringVar(&repo, "repo", "", "repository to sync, as owner/name (default: the one that GitHub Actions runs for)")
 	}
 	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
 		return exitOK
 	} else if err != nil {
 		return exitUsage
 	}
+	// A typed name means whoever has it now. The workflow's own repository is
+	// found by its ID, because another one can have taken its name since.
+	var repoID int64
+	var idErr error
+	if command == "reconcile" {
+		typed := false
+		fs.Visit(func(f *flag.Flag) { typed = typed || f.Name == "repo" })
+		if id := getenv("GITHUB_REPOSITORY_ID"); !typed && id != "" {
+			repoID, idErr = strconv.ParseInt(id, 10, 64)
+			if idErr != nil || repoID <= 0 {
+				idErr = fmt.Errorf("GITHUB_REPOSITORY_ID must be a positive whole number, got %q", id)
+			}
+		} else if !typed {
+			repo = getenv("GITHUB_REPOSITORY")
+		}
+	}
 	eventName, eventPath := getenv("GITHUB_EVENT_NAME"), getenv("GITHUB_EVENT_PATH")
 	misuse := ""
 	switch {
 	case fs.NArg() > 0:
 		misuse = fmt.Sprintf("unexpected argument %q", fs.Arg(0))
-	case command == "reconcile" && repo == "":
-		misuse = "--repo is required when GITHUB_REPOSITORY is not set"
+	case idErr != nil:
+		misuse = idErr.Error()
+	case command == "reconcile" && repo == "" && repoID == 0:
+		misuse = "--repo is required when neither GITHUB_REPOSITORY_ID nor GITHUB_REPOSITORY is set"
 	case command == "event" && (eventName == "" || eventPath == ""):
 		misuse = "GITHUB_EVENT_NAME and GITHUB_EVENT_PATH must be set, as they are in GitHub Actions"
 	}
@@ -92,6 +111,8 @@ func syncProject(command string, args []string, asanaURL string, getenv func(str
 			return r.print(*asJSON, stdout, stderr)
 		}
 		state, complete, err = eventState(ctx, gh, event)
+	} else if repoID != 0 {
+		state, err = gh.StateByID(ctx, repoID)
 	} else {
 		state, err = gh.State(ctx, repo)
 	}
