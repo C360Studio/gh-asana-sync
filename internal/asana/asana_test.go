@@ -183,6 +183,37 @@ func TestRejectedCreateIsNotCalledAmbiguous(t *testing.T) {
 	}
 }
 
+// spec: sync-commands / Failed changes
+func TestErrRejected(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		answers []answer
+		want    bool
+	}{
+		{"bad request", []answer{{400, "", "", false}}, true},
+		{"forbidden", []answer{{403, "", "", false}}, true},
+		{"body broke off", []answer{{404, "", "{", true}}, true},
+		{"token echoed", []answer{{403, "", `{"errors":[{"message":"bad ` + token + `"}]}`, false}}, true},
+		{"rate limit with token", []answer{{429, "121", `{"errors":[{"message":"bad ` + token + `"}]}`, false}}, false},
+		{"rate limit", []answer{{429, "121", "", false}}, false},
+		{"fault", []answer{fault, fault, fault, fault, fault}, false},
+		{"lost connection", []answer{dropped, dropped, dropped, dropped, dropped}, false},
+		{"redirect", []answer{{302, "", "", false}}, false},
+		{"damaged answer", []answer{{200, "", "{", false}}, false},
+	} {
+		err := newFake(t, tc.answers...).AddDependencies(t.Context(), "1", []string{"2"})
+		if err == nil || errors.Is(err, ErrRejected) != tc.want {
+			t.Errorf("%s: error = %v, rejected = %v, want %v", tc.name, err, !tc.want, tc.want)
+		}
+		// Not in the text, nor in an error that a caller could unwrap.
+		for ; err != nil; err = errors.Unwrap(err) {
+			if strings.Contains(err.Error(), token) {
+				t.Errorf("%s: %q holds the token", tc.name, err)
+			}
+		}
+	}
+}
+
 // spec: asana-client / Safe retries
 func TestCancelDuringWait(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
