@@ -1,6 +1,6 @@
 # Tasks
 
-- [ ] 0. Owner approves the proposal and design. Hold: OPEN-Q proposal awaits owner approval
+- [x] 0. Owner approves the proposal and design.
 - [ ] 1. Show in an Actions run that `GITHUB_TOKEN` with `contents: read` and `issues: read` can read `/repositories/<id>` and its lists. Premise: `internal/github/client.go:116`; decision 8. Check: the run is linked on the pull request and shows the token's rate limit, not the anonymous one; the step is removed. Stop here if it fails.
 - [ ] 2. `.goreleaser.yaml`, `.github/workflows/release.yml` and the snapshot step in `ci.yml`. Premise: `main.go` has no version; decisions 1, 7 and 8. Check: a snapshot gives four static binaries whose checksums match, and publishes nothing.
 - [ ] 3. `action.yml` and its Go test. Premise: `sync.go:55-103`; decisions 1 to 3. Check: each scenario in `specs/action/spec.md`, with mutants of the script made on a copy.

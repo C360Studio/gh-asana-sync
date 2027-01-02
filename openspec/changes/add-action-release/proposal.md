@@ -1,6 +1,6 @@
 # Add the GitHub Action, the release build and the setup guide
 
-Approved-by:
+Approved-by: Coby Leuschke (2027-01-02) sha256:b54c9430fa23
 
 ## Decisions you are making by approving
 
