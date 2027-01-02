@@ -1,7 +1,7 @@
 # Tasks
 
 - [x] 0. Owner approves the proposal and design, at `sha256:b54c9430fa23`.
-- [ ] 0.1. Owner approves the changes to decisions 7 and 9 from review round 1. Hold: OPEN-Q proposal awaits owner approval
+- [x] 0.1. Owner approves the changes to decisions 7 and 9 from review round 1, at `sha256:0b9d7988b04c`.
 - [x] 1. Show in an Actions run that `GITHUB_TOKEN` with `contents: read` and `issues: read` can read `/repositories/<id>` and its lists. Premise: `internal/github/client.go:116`; decision 8. Check: the run is linked on the pull request and shows the token's rate limit, not the anonymous one; the step is removed. Stop here if it fails.
 - [x] 2. `.goreleaser.yaml`, `.github/workflows/release.yml` and the snapshot step in `ci.yml`. Premise: `main.go` has no version; decisions 1, 7 and 8. Check: a snapshot gives four binaries whose checksums match, and publishes nothing.
 - [x] 2.1. Review round 1: check what the programs link to. Premise: `.goreleaser.yaml` `CGO_ENABLED=0` leaves four system libraries on macOS; decision 9. Check: `TestReleaseFiles` on the CI snapshot, static on Linux and only system libraries on macOS.
