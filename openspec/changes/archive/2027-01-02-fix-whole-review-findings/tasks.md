@@ -6,4 +6,4 @@
 - [x] 3. Planner tests for what stays. Premise: `internal/sync/planner.go:377-399,441-453`; decisions 3 and 4. Check: a hand-made link to another gate is removed and one to a person's own task is kept; adding and removing a mapped label ends with an empty single-choice field.
 - [x] 4. Setup guide and example comments. Premise: `README.md:7,9,43-60`, `examples/asana-sync.yaml:12`; decision 5. Check: a test runs the guide's setup commands in an empty folder; each scenario in `specs/action/spec.md`; `validate` accepts the example.
 - [x] 5. Mutation results for tasks 1 and 2 on the pull request; `task verify` and `Required` green. No fuzz test: removing each field in turn covers every case of the one rule.
-- [ ] 6. Archive this change after the approving review record. Check: `ateam state spec-check` passes.
+- [x] 6. Archive this change after the approving review record. Check: `ateam state spec-check` passes.
