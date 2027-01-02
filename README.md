@@ -56,6 +56,8 @@ Install the program. With Go:
 go install github.com/C360Studio/gh-asana-sync/cmd/gh-asana-sync@v0.1.0
 ```
 
+If your shell then cannot find `gh-asana-sync`, add Go's install folder to your `PATH`: the one that `go env GOBIN` prints, or if it prints nothing, `$(go env GOPATH)/bin`.
+
 Without Go, download it from the [releases](https://github.com/C360Studio/gh-asana-sync/releases) into a folder outside your repository. `<system>` is `linux` or `darwin` (macOS), and `<processor>` is `amd64` (Intel, AMD) or `arm64` (ARM, Apple silicon). The last line makes this terminal find it:
 
 ```sh
