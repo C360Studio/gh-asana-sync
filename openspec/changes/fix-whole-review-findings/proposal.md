@@ -1,6 +1,6 @@
 # Fix what the whole-repository review found before v0.1.0
 
-Approved-by:
+Approved-by: Coby Leuschke (2027-01-02) sha256:e684cf1741ed
 
 ## Decisions you are making by approving
 
