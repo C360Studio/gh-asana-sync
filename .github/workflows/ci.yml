@@ -31,3 +31,32 @@ jobs:
       # Without this CLI spec-check skips strict validation and still passes.
       - run: npm install --global @fission-ai/openspec@1.7.0
       - run: task verify
+      # Uploads nothing: a snapshot only fills dist/.
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: v2.20.7
+          args: release --snapshot --clean
+      - name: Check the release files
+        run: |
+          diff <(awk '{ print $2 }' dist/checksums.txt | sort) - <<'EOF'
+          gh-asana-sync_darwin_amd64
+          gh-asana-sync_darwin_arm64
+          gh-asana-sync_linux_amd64
+          gh-asana-sync_linux_arm64
+          EOF
+          while read -r sum name; do
+            path=$(jq -er --arg name "$name" '.[] | select(.name == $name) | .path' dist/artifacts.json)
+            echo "$sum  $path" | sha256sum --check
+            file "$path"
+            case "$name" in *linux*) file "$path" | grep -q 'statically linked' ;; esac
+          done < dist/checksums.txt
+      # The program ends before any request, because it does not handle
+      # pull_request or push events. The token is a placeholder.
+      - name: Run the action
+        uses: ./
+        with:
+          config: examples/asana-sync.yaml
+          mode: event
+          dry_run: true
+        env:
+          ASANA_PAT: placeholder

@@ -1,0 +1,20 @@
+version: 2
+
+builds:
+  - main: ./cmd/gh-asana-sync
+    env: [CGO_ENABLED=0]
+    flags: [-trimpath]
+    ldflags: [-s -w]
+    goos: [linux, darwin]
+    goarch: [amd64, arm64]
+
+# action.yml downloads these names. They have no version in them, so that it can
+# follow the newest release without asking for its number.
+archives:
+  - formats: [binary]
+    name_template: '{{ .Binary }}_{{ .Os }}_{{ .Arch }}'
+checksum:
+  name_template: checksums.txt
+
+release:
+  prerelease: auto

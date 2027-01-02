@@ -1,0 +1,122 @@
+name: gh-asana-sync
+description: Sync GitHub milestones, releases and issues to an Asana project
+
+inputs:
+  config:
+    description: Config file, relative to the workspace
+    default: .github/asana-sync.yaml
+  mode:
+    description: auto, event (only what the event changed) or reconcile (the whole repository)
+    default: auto
+  dry_run:
+    description: true to show what would change and write nothing to Asana
+    default: 'false'
+  version:
+    description: >-
+      Release to run, as a tag or latest. By default the release that the action
+      is used at, or a build from source when it is used at a branch or commit.
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - id: resolve
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        DRY_RUN: ${{ inputs.dry_run }}
+        VERSION: ${{ inputs.version }}
+        ACTION_REF: ${{ github.action_ref }}
+        ACTION_REPOSITORY: ${{ github.action_repository }}
+      run: |
+        fail() { echo "::error::gh-asana-sync: $1"; exit 1; }
+        tag='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+
+        case "$MODE" in
+          event | reconcile) command=$MODE ;;
+          auto)
+            case "$GITHUB_EVENT_NAME" in
+              issues | milestone | release) command=event ;;
+              *) command=reconcile ;;
+            esac ;;
+          *) fail "mode must be auto, event or reconcile, got $(printf %q "$MODE")" ;;
+        esac
+
+        # Strict, so that a mistyped preview never writes.
+        case "$DRY_RUN" in
+          true | false) ;;
+          *) fail "dry_run must be true or false, got $(printf %q "$DRY_RUN")" ;;
+        esac
+
+        if [[ -z "$VERSION" && "$ACTION_REF" =~ $tag ]]; then
+          VERSION=$ACTION_REF
+        fi
+        # A local action (uses: ./) has no repository of its own.
+        releases="$GITHUB_SERVER_URL/${ACTION_REPOSITORY:-C360Studio/gh-asana-sync}/releases"
+        if [[ -z "$VERSION" ]]; then
+          release=
+        elif [[ "$VERSION" == latest ]]; then
+          release="$releases/latest/download"
+        elif [[ "$VERSION" =~ $tag ]]; then
+          release="$releases/download/$VERSION"
+        else
+          fail "version must be latest or a tag such as v1.2.3, got $(printf %q "$VERSION")"
+        fi
+
+        echo "command=$command" >> "$GITHUB_OUTPUT"
+        echo "release=$release" >> "$GITHUB_OUTPUT"
+
+    - if: steps.resolve.outputs.release == ''
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: ${{ github.action_path }}/go.mod
+        cache: false
+
+    - id: sync
+      shell: bash
+      env:
+        COMMAND: ${{ steps.resolve.outputs.command }}
+        RELEASE: ${{ steps.resolve.outputs.release }}
+        CONFIG: ${{ inputs.config }}
+        DRY_RUN: ${{ inputs.dry_run }}
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        fail() { echo "::error::gh-asana-sync: $1"; exit 1; }
+        dir=$(mktemp -d "$RUNNER_TEMP/gh-asana-sync.XXXXXX")
+        program="$dir/gh-asana-sync"
+
+        if [[ -z "$RELEASE" ]]; then
+          echo "Building gh-asana-sync from source"
+          (cd "$GITHUB_ACTION_PATH" && go build -trimpath -o "$program" ./cmd/gh-asana-sync)
+        else
+          case "$RUNNER_OS/$RUNNER_ARCH" in
+            Linux/X64) asset=gh-asana-sync_linux_amd64 ;;
+            Linux/ARM64) asset=gh-asana-sync_linux_arm64 ;;
+            macOS/X64) asset=gh-asana-sync_darwin_amd64 ;;
+            macOS/ARM64) asset=gh-asana-sync_darwin_arm64 ;;
+            *) fail "releases have no program for $RUNNER_OS/$RUNNER_ARCH" ;;
+          esac
+          echo "Downloading $RELEASE/$asset"
+          download() {
+            curl --fail --silent --show-error --location --retry 3 --connect-timeout 20 --max-time 300 \
+              --output "$2" "$RELEASE/$1" || fail "could not download $RELEASE/$1"
+          }
+          download "$asset" "$program"
+          download checksums.txt "$dir/checksums.txt"
+          want=$(awk -v name="$asset" '$2 == name { print $1 }' "$dir/checksums.txt")
+          if command -v sha256sum > /dev/null; then
+            got=$(sha256sum < "$program")
+          else
+            got=$(shasum -a 256 < "$program")
+          fi
+          if [[ "${got%% *}" != "$want" ]]; then
+            fail "the checksum of $asset is not the one in the release"
+          fi
+          chmod +x "$program"
+        fi
+
+        args=("$COMMAND" --config "$CONFIG")
+        if [[ "$DRY_RUN" == true ]]; then
+          args+=(--dry-run)
+        fi
+        "$program" "${args[@]}"
