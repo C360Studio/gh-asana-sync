@@ -1,0 +1,45 @@
+# Copy to .github/asana-sync.yaml and replace every ID. To list yours, run:
+#   gh-asana-sync inspect --project <project GID>
+version: 1
+
+asana:
+  workspace_gid: "1200000000000001"
+  project_gid: "1200000000000002"
+
+# Nothing syncs unless it is switched on here.
+filters:
+  sync_milestones: true
+  # A published release completes the milestone with the same title as its tag.
+  sync_releases: true
+  # Leave out to sync no issues; "issues: {}" syncs all of them.
+  issues:
+    require_milestone: true
+    # include_labels: [roadmap]
+    exclude_labels: [wontfix]
+
+mappings:
+  # Required: a text field that only this tool writes. It ties a task to its issue.
+  correlation_field_gid: "1200000000000010"
+
+  # Everything below is optional.
+  # Single-select with one option for each repository.
+  repo_field:
+    custom_field_gid: "1200000000000020"
+    option_gid: "1200000000000021"
+  # Number
+  milestone_progress_field_gid: "1200000000000030"
+  # Text
+  gh_url_field_gid: "1200000000000040"
+  # Single-select
+  status_field:
+    custom_field_gid: "1200000000000050"
+    open_option_gid: "1200000000000051"
+    in_progress_label: in progress
+    in_progress_option_gid: "1200000000000052"
+    closed_option_gid: "1200000000000053"
+  # Single-select or multi-select: GitHub label to option
+  label_fields:
+    - custom_field_gid: "1200000000000060"
+      labels:
+        bug: "1200000000000061"
+        enhancement: "1200000000000062"

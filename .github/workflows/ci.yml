@@ -31,3 +31,22 @@ jobs:
       # Without this CLI spec-check skips strict validation and still passes.
       - run: npm install --global @fission-ai/openspec@1.7.0
       - run: task verify
+      # Uploads nothing: a snapshot only fills dist/.
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: v2.20.7
+          args: release --snapshot --clean
+      - name: Check the release files
+        run: go test -count=1 -run '^TestReleaseFiles$' .
+        env:
+          RELEASE_FILES: dist
+      # The program ends before any request, because it does not handle
+      # pull_request or push events. The token is a placeholder.
+      - name: Run the action
+        uses: ./
+        with:
+          config: examples/asana-sync.yaml
+          mode: event
+          dry_run: true
+        env:
+          ASANA_PAT: placeholder
