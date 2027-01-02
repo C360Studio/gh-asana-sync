@@ -1,4 +1,4 @@
-// Package action tests action.yml and the workflow in the setup guide.
+// Package action tests action.yml and the setup guide.
 package action
 
 import (
@@ -502,6 +502,78 @@ func TestTokens(t *testing.T) {
 	t.Parallel()
 	if got := use(t, run{}); got.tokens != "job-token asana-token" {
 		t.Errorf("the program got %q\n%s", got.tokens, got.output)
+	}
+}
+
+// spec: action / Setup guide says what is overwritten
+func TestGuideWarnsFirst(t *testing.T) {
+	t.Parallel()
+	guide, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, _, found := strings.Cut(string(guide), "\n### 1. ")
+	_, warning, warned := strings.Cut(before, "\n## What the sync overwrites\n")
+	if !found || !warned || !strings.Contains(warning, "Links between synced issues and milestones") || !strings.Contains(warning, "single-select label field") {
+		t.Error("the guide does not say what the sync overwrites before its first step")
+	}
+}
+
+// The guide's commands run in an empty folder, with stand-ins for what they
+// download and for gh-asana-sync itself.
+//
+// spec: action / Setup guide steps
+func TestGuideCommands(t *testing.T) {
+	t.Parallel()
+	guide, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scripts []string
+	for _, m := range regexp.MustCompile("(?s)```sh\n(.*?)```").FindAllSubmatch(guide, -1) {
+		scripts = append(scripts, strings.NewReplacer("<project GID>", "12", "<system>", "linux", "<processor>", "arm64").Replace(string(m[1])))
+	}
+	if len(scripts) != 4 {
+		t.Fatalf("the guide has %d command blocks, want 4: two ways to install, inspect, validate", len(scripts))
+	}
+	const tool = `#!/bin/sh
+case "$*" in
+"inspect --project 12") echo "a config" ;;
+validate) grep -qx "a config" .github/asana-sync.yaml && echo valid ;;
+*) exit 2 ;;
+esac
+`
+	const url = "https://github.com/C360Studio/gh-asana-sync/releases/download/v0.1.0/gh-asana-sync_linux_arm64"
+	for name, tt := range map[string]struct{ install, installer, source string }{
+		// go install puts a program that can run on the PATH; curl writes a plain file.
+		"with Go":    {scripts[0], "go", `[ "$*" = "install github.com/C360Studio/gh-asana-sync/cmd/gh-asana-sync@v0.1.0" ] && cp "$TOOL" "$BIN/gh-asana-sync" && chmod +x "$BIN/gh-asana-sync"`},
+		"without Go": {scripts[1], "curl", `[ "$1 $3" = "-fLo ` + url + `" ] && cat "$TOOL" > "$2"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			path := func(name string) string { return filepath.Join(dir, name) }
+			for _, name := range []string{"bin", "downloads", "repository"} {
+				if err := os.Mkdir(path(name), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(path("tool"), []byte(tool), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path("bin/"+tt.installer), []byte("#!/bin/sh\n"+tt.source+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("bash", "--noprofile", "--norc", "-euc", tt.install+"cd ../repository\n"+scripts[2]+scripts[3])
+			cmd.Dir = path("downloads")
+			cmd.Env = []string{"PATH=" + path("bin") + ":/usr/bin:/bin", "TOOL=" + path("tool"), "BIN=" + path("bin")}
+			if out, err := cmd.CombinedOutput(); err != nil || string(out) != "valid\n" {
+				t.Errorf("%v\n%s", err, out)
+			}
+			if _, err := os.Stat(path("repository/.github/workflows")); err != nil {
+				t.Errorf("no folder for the workflow: %v", err)
+			}
+		})
 	}
 }
 
