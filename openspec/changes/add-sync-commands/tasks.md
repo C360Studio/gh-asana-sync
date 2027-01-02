@@ -1,6 +1,6 @@
 # Tasks
 
-- [ ] 0. Owner approves the proposal and design, again after the change to decision 7. Hold: OPEN-Q proposal awaits owner approval
+- [x] 0. Owner approves the proposal and design, again after the change to decision 7.
 - [x] 1. `internal/asana`: `ErrRejected` for a 4xx other than 429. Premise: `client.go` `request` drops the status in its `default` case; decision 1. Check: 400 matches; 429, 500 and a lost connection do not; the messages are unchanged and still hold no token.
 - [x] 2. `internal/sync/executor.go`: `Execute`. Premise: `types.go:21-31`, `write.go:48-89`; decision 1. Check: the requests against an `httptest` Asana for every kind of change, and each failure scenario.
 - [x] 3. `cmd/gh-asana-sync`: `event` and `reconcile`, output and step summary. Premise: `main.go:39-47`, `planner.go:38`, `client.go:18-20`; decisions 2 to 6. Check: each scenario in `specs/sync-commands/spec.md`.
